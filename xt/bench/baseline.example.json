@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "project": "Selkie",
+  "note": "Generate a local baseline with: raku -Ilib xt/bench/run.raku > xt/bench/baseline.$platform.json",
+  "benchmarks": {}
+}

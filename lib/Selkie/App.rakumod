@@ -45,13 +45,18 @@ Your app code:
 =item Registers global keybinds with C<on-key>
 =item Starts the loop with C<run>
 
-The loop wakes on a 16ms input timeout (up to 60 Hz). Each wake it
-polls for input, dispatches events (to the focused widget, then up the
-parent chain, then to global keybinds), runs registered frame
-callbacks, ticks the store, processes any queued focus cycling, ticks
-the toast, and renders dirty widgets. Idle work is minimized: when
-nothing changed, the store's subscription walk and the composite
-render to the terminal are both skipped.
+The loop runs at the hot rate (default 60 Hz, see C<hot-hz>) while the
+user is interacting, then steps down through an idle ladder — 30 Hz,
+12 Hz, and finally 4 Hz after two minutes — so a passive TUI costs
+near-zero battery. Background store traffic (streaming repaints,
+worker progress events) keeps the loop ticking at up to 30 Hz, but
+only B<user> activity (input, resize) drives it back to the hot rate.
+Each wake it polls for input, dispatches events (to the focused
+widget, then up the parent chain, then to global keybinds), runs
+registered frame callbacks, ticks the store, processes any queued
+focus cycling, ticks the toast, and renders dirty widgets. Idle work
+is minimized: when nothing changed, the store's subscription walk and
+the composite render to the terminal are both skipped.
 
 C<run> only returns when C<quit> is called or an unhandled exception
 reaches the top of the loop. In either case the terminal is restored
@@ -268,6 +273,7 @@ use Selkie::Widget::Toast;
 use Selkie::EffectiveBounds;
 use Selkie::Tree;
 use Selkie::Widget::Image;
+use Selkie::Trace;
 
 has NotcursesHandle $!nc;
 has NcplaneHandle $!stdplane;
@@ -371,13 +377,17 @@ has @!crash-restore-taps;
 has Supplier $!event-supplier = Supplier.new;
 
 #|( Hot-rate frame budget in Hz. The main loop caps itself at this
-    rate while anything is happening; the idle ladder then steps
-    down (to 30 / 12 / 4 Hz) after periods of inactivity. Defaults
-    to 60 Hz — enough for smooth typing and scrolling without
-    burning battery on passive sits. Apps doing terminal video
-    playback, high-refresh animations, or live plot rendering can
-    bump this higher — notcurses itself supports video, so 120 Hz+
-    is a legitimate use case for that flavour of app.
+    rate while the B<user> is interacting (input, resize); the idle
+    ladder then steps down (to 30 / 12 / 4 Hz) after periods of
+    inactivity. Background store traffic — streaming repaints,
+    worker progress dispatches — holds the loop at no more than
+    30 Hz on its own; only user activity drives the full hot rate
+    (see C<pick-frame-budget>). Defaults to 60 Hz — enough for
+    smooth typing and scrolling without burning battery on passive
+    sits. Apps doing terminal video playback, high-refresh
+    animations, or live plot rendering can bump this higher —
+    notcurses itself supports video, so 120 Hz+ is a legitimate use
+    case for that flavour of app.
 
     This is a CEILING, not a floor: the loop sleeps at least
     C<1 / $hot-hz> seconds between frames, but may sleep longer
@@ -395,12 +405,15 @@ has Num $.hot-hz = 60e0;
     though Selkie's blit-plane cache thinks it's still live.
 
     The fix surface is the next input event after the user comes
-    back: the run loop compares C<now - last-activity> against this
-    threshold and, when it crosses, calls C<force-refresh-sprixels>
-    before dispatching the input. That's the cheapest available
-    signal — terminal focus events (CSI 1004) aren't surfaced
-    through notcurses's input parser, and we can't read raw stdin
-    in parallel without fighting notcurses for it.
+    back: the run loop compares C<now - last-user-activity> against
+    this threshold and, when it crosses, calls
+    C<force-refresh-sprixels> before dispatching the input. User idle
+    specifically — background store traffic (a streaming response,
+    image-gen progress) doesn't reset the clock, so a tab switch
+    during a long-running job still triggers the refresh. That's the
+    cheapest available signal — terminal focus events (CSI 1004)
+    aren't surfaced through notcurses's input parser, and we can't
+    read raw stdin in parallel without fighting notcurses for it.
 
     Defaults: C<5e0> on Kitty (detected via C<KITTY_WINDOW_ID> or
     C<TERM> starting with C<xterm-kitty>); C<0e0> (disabled) elsewhere.
@@ -1205,8 +1218,11 @@ method on-key(Str:D $spec, &handler, Str :$screen) {
     =item Pulling from external streams that aren't tied to user input
 
     Multiple callbacks can be registered; they run in registration order. )
-method on-frame(&callback) {
-    @!frame-callbacks.push(&callback);
+method on-frame(&callback, Str :$name = '') {
+    @!frame-callbacks.push({
+        callback => &callback,
+        name     => $name.chars ?? $name !! "frame-callback-{@!frame-callbacks.elems}",
+    });
 }
 
 #|( Register a callback that fires when the terminal is resized.
@@ -1355,11 +1371,89 @@ method quit() {
     $!running = False;
 }
 
+# --- Idle ladder -----------------------------------------------------
+#
+# The main loop stays at the hot rate while the user is interacting,
+# then steps its tick rate down through these tiers as idle time
+# accumulates, so a passive TUI stops burning battery as if it were
+# in active use. Budgets are seconds-per-frame (1/Hz).
+my constant IDLE-HALF    = 1e0 / 30e0;   # 30 Hz = ~33 ms
+my constant IDLE-QUARTER = 1e0 / 12e0;   # 12 Hz = ~83 ms
+my constant IDLE-DEEP    = 1e0 /  4e0;   #  4 Hz = 250 ms
+
+# Store-only activity (background dispatches: streaming repaints,
+# image-gen progress, async-effect completions) never drives the loop
+# faster than 30 Hz. 33 ms of event latency is imperceptible for
+# background traffic, and it stops a periodic worker dispatch from
+# pinning the loop at 60 Hz for its whole lifetime — an image
+# generation reporting progress every couple of seconds used to hold
+# the hot rate for minutes. 30 Hz still comfortably outruns the
+# fastest legitimate background cadence (App-Cantina throttles stream
+# repaints to 20 Hz), so nothing user-visible slows down.
+my constant STORE-ACTIVITY-MIN-BUDGET = IDLE-HALF;
+
+# Maximum length of a single sleep() inside the idle-remainder loop.
+# The sleep is chunked so the loop notices a SIGWINCH-driven
+# $!resize-pending flag without waiting out the whole frame budget;
+# 100 ms bounds that reaction time while keeping deep idle down to
+# ~12 OS wakeups/s (vs ~60/s when this was chunked at one 16 ms
+# frame). Keystroke latency is unaffected by the chunk size — input
+# is only read at the top of the loop, after the full budget,
+# regardless of how the sleep is sliced.
+my constant SLEEP-CHUNK-MAX = 0.1e0;
+
+# Raw ladder tier for one activity source. $hot-budget is the
+# configured ceiling (1 / hot-hz).
+sub ladder-tier(Num:D $idle-for, Num:D $hot-budget --> Num:D) {
+    given $idle-for {
+        when * <  30e0 { $hot-budget  }
+        when * <  60e0 { IDLE-HALF    }
+        when * < 120e0 { IDLE-QUARTER }
+        default        { IDLE-DEEP    }
+    }
+}
+
+#|( Pick the frame budget (seconds the loop may spend on this
+    iteration, i.e. 1/Hz) from how long each activity source has been
+    idle. C<$user-idle-for> counts seconds since the last input event,
+    resize, or toast visibility change; C<$store-idle-for> counts
+    seconds since the last store event or write.
+
+    User activity drives the full ladder back to the hot rate. Store
+    activity alone is floored at C<IDLE-HALF> (30 Hz) — background
+    dispatch traffic keeps the loop responsive enough to drain the
+    queue promptly without pinning it at 60 Hz for the duration of a
+    long-running worker. Whichever source wants the faster rate wins,
+    and the result is clamped to never exceed the configured hot rate.
+
+    A package sub (not a closure in C<run>) so the tier math is unit
+    testable without standing up notcurses. )
+our sub pick-frame-budget(
+    Num:D $hot-budget,
+    Num:D $user-idle-for,
+    Num:D $store-idle-for,
+    --> Num:D
+) {
+    my Num $user-budget  = ladder-tier($user-idle-for, $hot-budget);
+    my Num $store-budget = max(
+        ladder-tier($store-idle-for, $hot-budget),
+        STORE-ACTIVITY-MIN-BUDGET,
+    );
+    # The faster (smaller) budget wins; never faster than the hot
+    # ceiling. The ladder may only SLOW the tick rate: apps that set
+    # a slow hot-hz (say 10 Hz for a low-motion tool on a battery-
+    # constrained device) would otherwise paradoxically accelerate
+    # at idle because the idle tiers are faster than their hot rate.
+    max(min($user-budget, $store-budget), $hot-budget);
+}
+
 #|( Start the event loop. Blocks until C<quit> is called or an unhandled
-    exception bubbles up. The loop wakes on a 16ms input timeout (up
-    to 60 Hz) and handles: input polling, event dispatch, frame
-    callbacks, store tick, focus action processing, toast tick, and
-    rendering.
+    exception bubbles up. Each iteration handles: input polling, event
+    dispatch, frame callbacks, store tick, focus action processing,
+    toast tick, and rendering. The tick rate follows the idle ladder
+    (see C<pick-frame-budget>): the hot rate while the user interacts,
+    stepping down to 4 Hz at deep idle; store-only activity holds it
+    at no more than 30 Hz.
 
     Idle work is minimized on each dimension: resize polling is
     throttled to ~12 Hz, the store tick only walks subscriptions when
@@ -1383,43 +1477,26 @@ method run() {
     my $timeout = Timespec.new(tv_sec => 0, tv_nsec => $hot-ns);
 
     # --- Idle ladder ---------------------------------------------------
-    # Stay at the hot rate while anything's happening; ramp down the
-    # tick rate when idle so a backgrounded TUI stops burning battery
-    # as if it were still in-focus.
+    # Tick-rate selection lives in pick-frame-budget (above). Two idle
+    # clocks feed it:
     #
-    # Thresholds (seconds since last "activity"):
-    #   0-30  s : hot rate (default 60 Hz, configurable via $!hot-hz)
-    #   30-60 s : 30 Hz
-    #   60-120s : 12 Hz
-    #   120s +  : 4 Hz
+    #   user  — input event, resize, toast visibility change. Drives
+    #           the full ladder: hot rate (default 60 Hz, configurable
+    #           via $!hot-hz) for the first 30 s, then 30 Hz (30-60 s),
+    #           12 Hz (60-120 s), 4 Hz (120 s+).
+    #   store — store events / writes processed by tick(). Floored at
+    #           30 Hz so background dispatch traffic (stream repaints,
+    #           image-gen progress, async-effect completions) keeps
+    #           the queue draining promptly without pinning the loop
+    #           at the hot rate for the worker's whole lifetime.
     #
-    # "Activity" = input event, resize, store event processed by any
-    # registered handler, or toast visibility change. Passive store
-    # reads don't count.
-    #
-    # The ladder caps at 4 Hz / 250 ms so snap-back from deep idle
-    # still feels near-instant on the first keystroke: worst-case
-    # input latency after 2+ minutes of idle is one 250 ms sleep.
-    my Num $hot-budget  = (1e0 / $!hot-hz.Num);  # e.g. 16.67 ms at 60 Hz
-    my constant IDLE-HALF     = 1e0 / 30e0;      # 30 Hz = ~33 ms
-    my constant IDLE-QUARTER  = 1e0 / 12e0;      # 12 Hz = ~83 ms
-    my constant IDLE-DEEP     = 1e0 /  4e0;      #  4 Hz = 250 ms
-    my Instant $last-activity = now;
-    # The ladder may only SLOW the tick rate, never speed it up. Apps
-    # that set a slow hot-hz (say 10 Hz for a low-motion tool on a
-    # battery-constrained device) would otherwise paradoxically
-    # accelerate at idle because the idle tiers are faster than the
-    # hot rate. C<max($hot, $idle)> clamps each tier to at-least-hot.
-    sub pick-budget(Instant $last-act, Num $hot --> Num) {
-        my Num $since = (now - $last-act).Num;
-        my Num $ideal = do given $since {
-            when * <  30e0 { $hot         }
-            when * <  60e0 { IDLE-HALF    }
-            when * < 120e0 { IDLE-QUARTER }
-            default        { IDLE-DEEP    }
-        };
-        max($ideal, $hot);
-    }
+    # Passive store reads count as neither. The ladder caps at 4 Hz /
+    # 250 ms so snap-back from deep idle still feels near-instant on
+    # the first keystroke: worst-case input latency after 2+ minutes
+    # of idle is one 250 ms frame.
+    my Num $hot-budget = (1e0 / $!hot-hz.Num);  # e.g. 16.67 ms at 60 Hz
+    my Instant $last-user-activity  = now;
+    my Instant $last-store-activity = now;
     while $!running {
         # Belt-and-braces: if the focused widget got detached between
         # ticks (Container::remove, a screen destroyed while parked,
@@ -1435,11 +1512,30 @@ method run() {
         # the call actually took; if it was short-circuit-fast, sleep
         # the remainder of the frame budget so we truly idle at 60 Hz.
         my Instant $frame-start = now;
-        my Bool $activity = False;
+        my Bool $trace-on = Selkie::Trace.enabled;
+        my $frame-span = $trace-on
+            ?? Selkie::Trace.start('ui.frame', cat => 'ui', args => %(
+                rows => $!rows, cols => $!cols, hot-hz => $!hot-hz,
+            ))
+            !! Nil;
+        my Bool $user-activity  = False;
+        my Bool $store-activity = False;
+        my Int $input-events = 0;
+        my Num $sleep-seconds = 0e0;
 
         my $ni = Ncinput.new;
+        my $poll-span = $trace-on
+            ?? Selkie::Trace.start('ui.input.poll', cat => 'ui')
+            !! Nil;
         my $id = notcurses_get($!nc, $timeout, $ni);
+        with $poll-span {
+            .finish(result => $id);
+        }
         if $id > 0 {
+            my $input-span = $trace-on
+                ?? Selkie::Trace.start('ui.input.dispatch', cat => 'ui')
+                !! Nil;
+            $input-events++;
             # Terminal-tab-switch sprixel recovery: when input arrives
             # after a long-enough idle, force every Image to re-emit
             # its sprixel on the next render. Catches the "user
@@ -1449,12 +1545,17 @@ method run() {
             # input event drives a re-render where the cache-miss
             # path runs. See $.sprixel-refresh-idle-threshold doc for
             # the full rationale and tuning notes.
+            # Measured against USER idle specifically: background
+            # store traffic (a streaming response, image-gen progress)
+            # must not suppress the refresh — the user can switch
+            # Kitty tabs away and back while a worker is busy, and
+            # the sprixels are just as stale when they return.
             if $!sprixel-refresh-idle-threshold > 0e0
-               && (now - $last-activity).Num >= $!sprixel-refresh-idle-threshold
+               && (now - $last-user-activity).Num >= $!sprixel-refresh-idle-threshold
             {
                 self.force-refresh-sprixels;
             }
-            $activity = True;
+            $user-activity = True;
             my $ev = Selkie::Event.from-ncinput($ni);
             $!event-supplier.emit($ev);
             self!dispatch-event($ev);
@@ -1495,6 +1596,7 @@ method run() {
                 my $id2 = notcurses_get_nblock($!nc, $ni2);
                 last if $id2 == 0 || $id2 == -1;
                 my $ev2 = Selkie::Event.from-ncinput($ni2);
+                $input-events++;
 
                 if self!is-paste-char($ev2)
                    && $!focused.defined
@@ -1513,6 +1615,9 @@ method run() {
             if @paste-batch {
                 self!flush-paste-batch(@paste-batch.join(''));
             }
+            with $input-span {
+                .finish(events => $input-events);
+            }
         }
         # Drain a pending SIGWINCH if our signal tap (installed in
         # TWEAK) flagged one since the last loop iteration. Cheap —
@@ -1521,73 +1626,100 @@ method run() {
         # signal-driven wake is what makes resizes show up without
         # the user typing on macOS, where notcurses absorbs SIGWINCH
         # internally without queueing a ResizeEvent through input.
-        $activity = True if self!maybe-check-terminal-resize;
+        if $trace-on {
+            my $resize-span = Selkie::Trace.start('ui.resize.check', cat => 'ui');
+            my Bool $resized = self!maybe-check-terminal-resize;
+            $resize-span.finish(resized => $resized);
+            $user-activity = True if $resized;
+        } else {
+            $user-activity = True if self!maybe-check-terminal-resize;
+        }
 
-        # PERF INSTRUMENTATION (temporary): time each phase of the loop
-        # iteration when SELKIE_PERF_LOG is set. Logs any iteration where
-        # the combined work exceeds 50 ms, broken down by phase, so we
-        # can see whether the ComfyUI lag is in frame-callbacks, store
-        # tick, or render. Revert after root-cause found.
-        my $perf-log = ?%*ENV<SELKIE_PERF_LOG>;
-        my $t-cb-start = $perf-log ?? now !! Instant;
-        .() for @!frame-callbacks;
-        my $t-cb     = $perf-log ?? (now - $t-cb-start).Num !! 0e0;
+        for @!frame-callbacks -> %entry {
+            my $cb-span = $trace-on
+                ?? Selkie::Trace.start('ui.frame-callback', cat => 'ui',
+                    args => %(name => %entry<name>))
+                !! Nil;
+            %entry<callback>();
+            with $cb-span {
+                .finish;
+            }
+        }
+        my $store-span = $trace-on
+            ?? Selkie::Trace.start('ui.store.tick', cat => 'store')
+            !! Nil;
+        $store-activity = $!store.tick.Bool;
+        with $store-span {
+            .finish(activity => $store-activity);
+        }
 
-        my $t-st-start = $perf-log ?? now !! Instant;
-        $activity = True if $!store.tick;
-        my $t-st     = $perf-log ?? (now - $t-st-start).Num !! 0e0;
-
+        my $focus-span = $trace-on
+            ?? Selkie::Trace.start('ui.focus-actions', cat => 'ui')
+            !! Nil;
         self!process-focus-actions;
+        with $focus-span {
+            .finish;
+        }
         # Toast.tick returns True when visibility just flipped to False
         # this tick (the duration expired). The composited frame still
         # has the toast painted, so we need a fresh composite render to
         # erase it — force it through even if no widget is dirty.
         my Bool $toast-hid = $!toast ?? $!toast.tick !! False;
-        $activity = True if $toast-hid;
+        $user-activity = True if $toast-hid;
         self!maybe-unpark-toast($toast-hid);
-        my $t-rf-start = $perf-log ?? now !! Instant;
         self!render-frame(:force($toast-hid));
-        my $t-rf     = $perf-log ?? (now - $t-rf-start).Num !! 0e0;
-        if $perf-log {
-            my $total = $t-cb + $t-st + $t-rf;
-            if $total > 0.050e0 {
-                my $ts = now.Rat.fmt('%.3f');
-                try spurt '/tmp/selkie-perf.log',
-                    sprintf("[%s] [loop total=%.3fs cb=%.3fs store=%.3fs render=%.3fs activity=%s]\n",
-                        $ts, $total, $t-cb, $t-st, $t-rf, $activity ?? 'T' !! 'F'),
-                    :append;
-            }
-        }
 
-        # Bump the activity timestamp so the idle ladder stays hot.
-        # Any of: input event, resize detected, store event dispatched
-        # to a handler, toast visibility flip. Passive store reads
-        # don't count.
-        $last-activity = now if $activity;
+        # Bump the idle clocks. User activity (input, resize, toast
+        # flip) drives the full ladder back to hot; store activity
+        # (events / writes processed this tick) is floored at 30 Hz
+        # by pick-frame-budget. Passive store reads count as neither.
+        my Instant $frame-end = now;
+        $last-user-activity  = $frame-end if $user-activity;
+        $last-store-activity = $frame-end if $store-activity;
 
-        # Idle-remainder sleep, budget chosen from the ladder above.
-        # When idle > 10 s we drop to 4 Hz (250 ms sleeps) — low enough
-        # battery cost to barely register; high enough that snap-back
-        # latency on the first keystroke feels near-instant. Everything
-        # below ~1 s idle stays at 60 Hz.
+        # Idle-remainder sleep, budget chosen from the ladder. At deep
+        # idle (2+ minutes) we run at 4 Hz — low enough battery cost
+        # to barely register; high enough that snap-back latency on
+        # the first keystroke feels near-instant.
         #
-        # The sleep is broken into 16 ms chunks so a SIGWINCH-driven
-        # resize (which sets C<$!resize-pending> via the signal tap
-        # installed in TWEAK) wakes the loop within roughly one frame
-        # rather than waiting for the full budget to elapse. Without
-        # this, a resize during deep idle would sit unnoticed for up
-        # to 250 ms — the user-visible "I have to press a key for
-        # the resize to take effect" symptom on macOS, where notcurses
-        # alone doesn't reliably surface SIGWINCH through the input
-        # queue.
-        my Num $budget  = pick-budget($last-activity, $hot-budget);
-        my Num $elapsed = (now - $frame-start).Num;
-        my Num $remaining = $budget - $elapsed;
+        # The sleep is broken into chunks (SLEEP-CHUNK-MAX, 100 ms) so
+        # a SIGWINCH-driven resize (which sets C<$!resize-pending> via
+        # the signal tap installed in TWEAK) wakes the loop within a
+        # tenth of a second rather than waiting out the whole budget —
+        # the user-visible "I have to press a key for the resize to
+        # take effect" symptom on macOS, where notcurses alone doesn't
+        # reliably surface SIGWINCH through the input queue. The chunk
+        # is deliberately NOT one 16 ms frame: that kept the thread
+        # waking ~60 times/s even at the 4 Hz tier, defeating the
+        # ladder's whole point from the OS power accounting's view.
+        # 100 ms chunks cut deep idle to ~12 wakeups/s, and only the
+        # FIRST resize after idle pays the latency — processing it is
+        # user activity, which snaps the ladder back to hot.
+        my Num $budget = pick-frame-budget(
+            $hot-budget,
+            ($frame-end - $last-user-activity).Num,
+            ($frame-end - $last-store-activity).Num,
+        );
+        my Num $remaining = $budget - ($frame-end - $frame-start).Num;
         while $remaining > 0e0 {
             last if $!resize-pending;
-            my Num $chunk = $remaining min 0.016e0;
+            my Num $chunk = $remaining min SLEEP-CHUNK-MAX;
             sleep $chunk;
+            $sleep-seconds += $chunk;
             $remaining -= $chunk;
+        }
+        with $frame-span {
+            my Num $elapsed = (now - $frame-start).Num;
+            .finish(
+                elapsed_ms     => ($elapsed * 1000e0),
+                budget_ms      => ($budget * 1000e0),
+                work_ms        => (($frame-end - $frame-start).Num * 1000e0),
+                sleep_ms       => ($sleep-seconds * 1000e0),
+                over_budget    => $elapsed > $budget,
+                user_activity  => $user-activity,
+                store_activity => $store-activity,
+                input_events   => $input-events,
+            );
         }
     }
 
@@ -1978,7 +2110,7 @@ method !check-terminal-resize(--> Bool) {
     fires mid-check the flag will be set again and re-trigger on the
     next loop iteration. Returns True when a dim change was actually
     detected and the UI re-flowed; False otherwise. Used by the idle
-    ladder to treat a resize as activity. )
+    ladder to treat a resize as user activity (snaps back to hot). )
 method !maybe-check-terminal-resize(--> Bool) {
     return False unless cas($!resize-pending, 1, 0) == 1;
     $!last-resize-check = now;
@@ -1998,10 +2130,21 @@ method !maybe-check-terminal-resize(--> Bool) {
     previous composite still shows the toast, so we need one more
     render to erase it even though no widget is dirty. )
 method !render-frame(Bool :$force = False) {
+    my Bool $trace-on = Selkie::Trace.enabled;
+    my $span = $trace-on
+        ?? Selkie::Trace.start('ui.render-frame', cat => 'render',
+            args => %(force => $force))
+        !! Nil;
     my Bool $any-rendered = False;
     my $root = self.root;
     if $root && $root.is-dirty {
-        $root.render;
+        if $trace-on {
+            my $root-span = Selkie::Trace.start('ui.render.root', cat => 'render');
+            $root.render;
+            $root-span.finish;
+        } else {
+            $root.render;
+        }
         $any-rendered = True;
     }
     # Only the topmost modal renders — modals are opaque overlays so the
@@ -2011,11 +2154,23 @@ method !render-frame(Bool :$force = False) {
     # mark-all-dirty on the now-revealed modal.
     my $top = self!active-modal;
     if $top.defined && $top.is-dirty {
-        $top.render;
+        if $trace-on {
+            my $modal-span = Selkie::Trace.start('ui.render.modal', cat => 'render');
+            $top.render;
+            $modal-span.finish;
+        } else {
+            $top.render;
+        }
         $any-rendered = True;
     }
     if $!toast && $!toast.is-visible {
-        $!toast.render;
+        if $trace-on {
+            my $toast-span = Selkie::Trace.start('ui.render.toast', cat => 'render');
+            $!toast.render;
+            $toast-span.finish;
+        } else {
+            $!toast.render;
+        }
         $any-rendered = True;
     }
 
@@ -2027,7 +2182,18 @@ method !render-frame(Bool :$force = False) {
     # No central pass needed here — the Images render along with
     # everything else in the dirty-driven walk above.
 
-    notcurses_render($!nc) if $any-rendered || $force;
+    if $any-rendered || $force {
+        if $trace-on {
+            my $nc-span = Selkie::Trace.start('ui.notcurses-render', cat => 'render');
+            notcurses_render($!nc);
+            $nc-span.finish;
+        } else {
+            notcurses_render($!nc);
+        }
+    }
+    with $span {
+        .finish(any_rendered => $any-rendered);
+    }
 }
 
 # Run a shutdown step inside its own CATCH so an exception in any one

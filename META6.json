@@ -37,6 +37,7 @@
     "Selkie::Test::Supply": "lib/Selkie/Test/Supply.rakumod",
     "Selkie::Test::Tree": "lib/Selkie/Test/Tree.rakumod",
     "Selkie::Theme": "lib/Selkie/Theme.rakumod",
+    "Selkie::Trace": "lib/Selkie/Trace.rakumod",
     "Selkie::Tree": "lib/Selkie/Tree.rakumod",
     "Selkie::Widget": "lib/Selkie/Widget.rakumod",
     "Selkie::Widget::Axis": "lib/Selkie/Widget/Axis.rakumod",
@@ -89,5 +90,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.8.0"
+  "version": "0.9.0"
 }

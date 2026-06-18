@@ -27,7 +27,8 @@ $store.subscribe-with-callback(
     $label,
 );
 
-# Fire an event from anywhere — it's queued and processed on the next tick
+# Fire an event from anywhere — any thread, even — it's queued and
+# processed on the next tick. The queue is lock-protected.
 $store.dispatch('counter/inc');
 
 =end code
@@ -61,6 +62,19 @@ You don't have to use the store. For small apps, widget Supplies taped
 directly to side-effecting code works fine. The store shines when shared
 state grows — multiple widgets reading the same data, actions that
 cascade, async workflows with multiple steps.
+
+=head2 Thread safety
+
+C<dispatch> is the B<only> store method that may be called from a thread
+other than the main loop. The event queue is lock-protected, so worker
+threads — the C<async> effect's on-success / on-failure dispatches, or
+app-owned C<start> blocks reporting progress — can enqueue concurrently
+with the main loop's drain without losing events. Everything else
+(handlers, effects, subscriptions, C<tick>, state reads and writes) runs
+on the main loop thread; off-thread dispatches are simply picked up on
+the next tick. To get work I<onto> a worker thread, use the C<async>
+effect; to get results I<back>, dispatch — never touch state directly
+from a worker.
 
 =head1 EXAMPLES
 
@@ -249,33 +263,43 @@ through one callback firing); the typed eager Array snapshot
 (C<my Str:D @ids = %!subscriptions.keys>) plus the queued-mutation
 discipline above is what actually holds.
 
-=head2 Equality semantics
+=head2 Equality semantics — content digests
 
-Subscription computes are compared against the previous value with a
-two-stage check: identity (C<===>) first, then value equality (C<eqv>)
-if that fails. C<eqv> does deep comparison on arrays and hashes, so
-subscriptions that return the same content in a fresh array instance
-don't fire spuriously.
+Change detection compares a B<content digest> of the watched value
+against the previous one (see C<!value-digest> / C<!sub-changed>). The
+digest folds Hashes (key-sorted) and Arrays structurally and keys most
+leaves — value type or object — by C<.WHICH>. C<Blob>/C<Buf> values are
+also leaves, but include only type, byte count, and C<.WHICH> so a parent
+Hash containing image bytes never folds the bytes themselves. Comparing
+two digests is then a flat string compare, which replaced a per-field
+structural C<eqv> walk: on a chat C<Message> carrying ~1 K tokens of text
+that is ~1000× cheaper, because C<eqv> pays reflective per-attribute
+dispatch.
+
+C<.WHICH> at a leaf cuts both ways correctly. For a B<value type> it is
+content-derived (two equal C<Str>s share it), so a fingerprint C<Str>
+recomputed each tick compares by content. For a B<reference> it is
+identity: a wholesale-replaced record reads as changed, the same
+instance as unchanged.
+
+Object attributes are B<not> folded. The store holds more than plain
+data records — e.g. the focused widget, whose attribute graph has
+native plane handles (which surface as the NQP null) and
+parent/child cycles that would explode a recursive fold. Identity is
+the right comparison there, and for Cantina's immutable,
+replace-wholesale records it is also exact (a content change is always
+a fresh instance). The only cost is a no-op write that re-reads
+identical rows into fresh objects firing one cheap re-render.
 
 =head2 Mutable nested data and C<:identity-check-only>
 
-Change detection on subscriptions defaults to structural (C<eqv>)
-comparison plus a per-fire snapshot of mutable nested state. That
-default exists because of a subtle trap with the identity-only check:
-a subscription on path C<a>, plus a caller doing
-C<$store.assoc-in('a', 'b', 'c', :value(42))>. C<assoc-in> walks into
-the live nested Hash and mutates the leaf in place; the Hash at C<a>
-is the same in-memory object before and after the write, so:
-
-=item The subscription's C<last-value> still holds a reference to the same Hash.
-=item The fresh C<get-in('a')> at fire time returns the same reference.
-=item An C<===> identity check matches → the fire is silently suppressed.
-
-The structural-comparison default sidesteps this. On every fire the
-framework:
-
-=item Snapshots the value (deep clone of nested Hashes / Arrays; scalar leaves passed through) so subsequent in-place mutations don't compare equal to the captured snapshot.
-=item Compares the next value structurally against the snapshot via C<eqv>.
+The default ("structural") regime recomputes the digest on every fire.
+That sidesteps the in-place-mutation trap: a subscription on path C<a>,
+plus a caller doing C<$store.assoc-in('a', 'b', 'c', :value(42))>.
+C<assoc-in> mutates a leaf inside the live nested Hash, so the Hash at
+C<a> is the I<same> object before and after — a bare C<===> identity
+check would match and silently suppress the fire. Re-digesting catches
+it, because the mutated leaf's C<.WHICH> moved.
 
 =begin code :lang<raku>
 
@@ -283,26 +307,28 @@ framework:
 # assoc-in writes under <prefs> are detected even though the prefs
 # Hash reference itself is unchanged.
 $store.subscribe('prefs-changed', <prefs>, $widget);
-
-# Writes that would be suppressed under identity-only comparison
-# now fire correctly:
 $store.assoc-in('prefs', 'theme', :value('dark'));   # fires
 $store.assoc-in('prefs', 'lang',  :value('en'));     # fires
 
 =end code
 
-Pass C<:identity-check-only> when the watched value is guaranteed to
-be a fresh allocation per write — a Str, an Int, a Bool, a derived
-count, a freshly-constructed summary Hash. That path skips the
-snapshot cost and uses C<===>-then-C<eqv> as the cheaper fast path.
+Pass C<:identity-check-only> when the watched value is B<replaced
+wholesale> on every real change — never mutated in place. It adds an
+C<===> pre-check: an unchanged tick (the same instance / value as last
+fire) short-circuits without computing a digest at all — the hot path
+during streaming, where a watched Array keeps its identity across many
+no-op ticks. On an identity change the digest is still computed, so an
+equal-content replacement does not fire. Do B<not> use it on a value
+you mutate in place (C<assoc-in> on a deep child) — the C<===> shortcut
+would miss the write.
 
 The flag exists on C<subscribe>, C<subscribe-path-callback>,
 C<subscribe-computed>, and C<subscribe-with-callback>.
 
 B<Migration from pre-0.8.0 Selkie>: the old C<:deep-equality-check>
 flag is removed. Drop the flag — the safe behaviour is now the
-default. Pass C<:identity-check-only> at any call site that was
-previously relying on the identity-only fast path.
+default. Pass C<:identity-check-only> at any call site whose value is
+replaced wholesale and that fires on a hot path.
 
 =head1 SEE ALSO
 
@@ -314,12 +340,23 @@ previously relying on the identity-only fast path.
 unit class Selkie::Store;
 
 use Selkie::Widget;
+use Selkie::Trace;
 
 has %!db;
+# Dispatch is callable from any thread — the async fx fires its
+# on-success / on-failure dispatches from the worker, and apps push
+# progress events from their own `start {}` pipelines. The queue is
+# therefore lock-protected: `dispatch` pushes under $!queue-lock and
+# !process-queue swaps the queue out under the same lock. Without it,
+# a push landing between the drain's copy and clear is silently lost.
+# The lock is held only for the push / swap — never while handlers
+# run — so handlers re-dispatching (the `dispatch` fx, __effect-error)
+# can't deadlock.
 has @!event-queue;
+has Lock $!queue-lock .= new;
 has %!handlers;          # event-name → Array[&handler]
 has %!fx-handlers;       # fx-name → &handler
-has %!subscriptions;     # sub-id → Hash{ path|compute, last-value, widget }
+has %!subscriptions;     # sub-id → Hash{ path|compute, last-digest, last-raw, widget, deep }
 has Bool $!subs-primed = False;
 
 # --- Push-based path subscription infrastructure -------------------
@@ -335,9 +372,9 @@ has Bool $!subs-primed = False;
 # over"). Exact-match is the prefix-equal edge of either direction.
 #
 # After firing, each matched subscriber's current value is compared
-# to its last-known value; the callback + widget-dirty only actually
-# fire when the value differs — matching the pull-based `eqv` /
-# identity semantics so a no-op write doesn't spuriously fire subs.
+# to its last-known value by content digest (see !sub-changed); the
+# callback + widget-dirty only actually fire when the digest differs,
+# so a no-op write doesn't spuriously fire subs.
 #
 # `computed` and `callback` subscriptions still pay the per-tick
 # walk because their compute closures can depend on arbitrary state
@@ -402,6 +439,23 @@ method !log-line(Str:D $line) {
 
 method !fmt-value($v --> Str) {
     return '(undef)' without $v;
+    if $v ~~ Blob {
+        return "{$v.^name}(bytes={$v.bytes}, token={$v.WHICH.Str.substr(0, 16)})";
+    }
+    if $v ~~ Associative {
+        my @keys = $v.keys.sort;
+        my @parts;
+        for @keys.head(6) -> $k {
+            @parts.push: "$k=" ~ self!fmt-value($v{$k});
+        }
+        @parts.push('...') if @keys.elems > 6;
+        return '{' ~ @parts.join(', ') ~ '}';
+    }
+    if $v ~~ Positional {
+        my @vals = $v.list.head(6).map({ self!fmt-value($_) }).List;
+        @vals.push('...') if $v.elems > 6;
+        return '[' ~ @vals.join(', ') ~ ']';
+    }
     try {
         my $s = $v.gist;
         $s = $s.substr(0, 80) ~ '…' if $s.chars > 80;
@@ -514,9 +568,17 @@ method assoc-in(*@path, :$value!) {
 
 #|( Enqueue an event for processing on the next tick. The event name is
     routed to every handler registered for that name; their returned
-    effects are applied in order. )
+    effects are applied in order.
+
+    Safe to call from any thread: the queue is lock-protected, so
+    worker threads (async fx callbacks, app-owned C<start> blocks)
+    can dispatch concurrently with the main loop's drain without
+    losing events. Off-thread dispatches are picked up on the next
+    main-loop tick. )
 method dispatch(Str:D $event, *%payload) {
-    @!event-queue.push({ :$event, :%payload });
+    $!queue-lock.protect: {
+        @!event-queue.push({ :$event, :%payload });
+    }
 }
 
 #|( Register a handler for an event name. Multiple handlers per event
@@ -540,8 +602,6 @@ method register-fx(Str:D $fx-name, &handler) {
 }
 
 # --- Subscriptions ---
-
-my constant $UNSET = class { method WHICH() { 'UNSET' } }.new;
 
 #|( Canonical string encoding of a path for use as a Hash key in the
     push-subscription reverse index. We join segments with C<\0>
@@ -568,13 +628,14 @@ our sub key-path(Str $key --> List) {
     (marking the widget dirty so its first render happens) runs
     synchronously here.
 
-    Change detection defaults to structural (C<eqv>) comparison —
-    correct for mutable containers (Hash / Array) updated in place by
-    C<assoc-in> on a deep child, where the ancestor's reference is
-    unchanged across the write. The historical default was identity-
-    only (C<===>), which silently suppressed those writes; the safe
-    behaviour is now opt-out via C<:identity-check-only> for paths
-    whose value is guaranteed to be a fresh allocation on each write.
+    Change detection defaults to a content digest (see B<Equality
+    semantics> in this module's Pod) — correct for mutable containers
+    (Hash / Array) updated in place by C<assoc-in> on a deep child,
+    where the ancestor's reference is unchanged across the write. The
+    historical default was identity-only (C<===>), which silently
+    suppressed those writes; opt back into an C<===> pre-check via
+    C<:identity-check-only> for paths whose value is replaced wholesale
+    on each write.
     See B<MUTABLE NESTED DATA> in this module's Pod. )
 method subscribe(Str:D $id, @path, Selkie::Widget $widget,
                  Bool :$identity-check-only = False) {
@@ -585,25 +646,19 @@ method subscribe(Str:D $id, @path, Selkie::Widget $widget,
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
-    my $deep = !$identity-check-only;
     %!subscriptions{$id} = {
         type       => 'path',
         path       => @path.List,
-        last-value => $UNSET,
         widget     => $widget,
-        deep       => $deep,
+        deep       => !$identity-check-only,
     };
     self!index-push-sub($id, @path);
     # Prime synchronously: mark the widget dirty so it renders with
     # its initial bound value without needing a synthetic event.
     $widget.mark-dirty if $widget.defined;
-    # Record the initial value so the first actual write only fires
-    # if it represents a real change. On the structural-comparison
-    # path snapshot the value so subsequent in-place mutations don't
-    # compare equal to a still-live reference.
-    my $current = self.get-in(|@path);
-    %!subscriptions{$id}<last-value> =
-        $deep ?? self!snapshot-value($current) !! $current;
+    # Prime the change-detection cache (the value's digest) so the first
+    # actual write only fires if it represents a real change.
+    self!sub-changed(%!subscriptions{$id}, self.get-in(|@path));
 }
 
 #|( Subscribe to a state path with a callback — fires C<&callback($new-value)>
@@ -618,25 +673,22 @@ method subscribe(Str:D $id, @path, Selkie::Widget $widget,
     a trivial compute closure, but without the per-tick closure
     invocation cost — push-based like C<subscribe>.
 
-    Change detection defaults to structural comparison, mirroring
-    C<subscribe>. Pass C<:identity-check-only> when the watched path's
-    value is a fresh allocation per write. The callback always
-    receives the live current value; only the change-gate uses the
-    snapshot. )
+    Change detection is digest-based, mirroring C<subscribe>. Pass
+    C<:identity-check-only> when the watched path's value is replaced
+    wholesale per write. The callback always receives the live current
+    value; only the change-gate computes the digest. )
 method subscribe-path-callback(Str:D $id, @path, &callback, Selkie::Widget $widget,
                                Bool :$identity-check-only = False) {
     if $!pending-unsubscribes{$id} {
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
-    my $deep = !$identity-check-only;
     %!subscriptions{$id} = {
         type       => 'path-callback',
         path       => @path.List,
         callback   => &callback,
-        last-value => $UNSET,
         widget     => $widget,
-        deep       => $deep,
+        deep       => !$identity-check-only,
     };
     self!index-push-sub($id, @path);
     # Prime: fire the callback with the current value so the widget
@@ -644,8 +696,7 @@ method subscribe-path-callback(Str:D $id, @path, &callback, Selkie::Widget $widg
     # may not trigger a render indirectly, but the prime render is
     # always desired.
     my $current = self.get-in(|@path);
-    %!subscriptions{$id}<last-value> =
-        $deep ?? self!snapshot-value($current) !! $current;
+    self!sub-changed(%!subscriptions{$id}, $current);   # prime change cache
     $widget.mark-dirty if $widget.defined;
     &callback($current);
 }
@@ -667,18 +718,17 @@ method !unindex-push-sub(Str:D $id, @path) {
     store each tick and should return the value. The widget is marked
     dirty when the return value changes.
 
-    Change detection defaults to B<structural> comparison: the result
-    is snapshotted after each fire and the next fire compares against
-    the snapshot via C<eqv>. This correctly handles compute functions
-    that return references into mutable nested state — the common case
-    of C<$store.get-in('chat', 'messages')> after an C<assoc-in> deep-
-    write, where identity-only comparison sees the same Hash reference
-    and silently suppresses the fire. See B<MUTABLE NESTED DATA> in
-    this module's Pod.
+    Change detection compares a content digest of the result (see
+    B<Equality semantics> in this module's Pod). This correctly handles
+    compute functions that return references into mutable nested state —
+    the common case of C<$store.get-in('chat', 'messages')> after an
+    C<assoc-in> deep-write, where identity-only comparison sees the same
+    Hash reference and silently suppresses the fire.
 
-    Set C<:identity-check-only> when C<&compute> is known to return a
-    fresh value per call (a Str, a Bool, a derived count, a freshly-
-    built Hash) — this skips the snapshot cost. )
+    Set C<:identity-check-only> when C<&compute>'s result is replaced
+    wholesale per change (a fresh Str, a derived count, a freshly-built
+    Hash) — this adds an C<===> pre-check that skips the digest on
+    unchanged ticks. )
 method subscribe-computed(Str:D $id, &compute, Selkie::Widget $widget,
                           Bool :$identity-check-only = False) {
     if $!pending-unsubscribes{$id} {
@@ -688,7 +738,6 @@ method subscribe-computed(Str:D $id, &compute, Selkie::Widget $widget,
     %!subscriptions{$id} = {
         type       => 'computed',
         compute    => &compute,
-        last-value => $UNSET,
         widget     => $widget,
         deep       => !$identity-check-only,
     };
@@ -700,11 +749,10 @@ method subscribe-computed(Str:D $id, &compute, Selkie::Widget $widget,
     be re-configured (e.g. C<set-items> on a list, C<set-text> on a
     label), not just re-rendered.
 
-    Change detection defaults to structural comparison; see
-    C<subscribe-computed>. Pass C<:identity-check-only> when the
-    compute function is guaranteed to return fresh values. The
-    callback always receives the live (un-snapshotted) compute
-    result. )
+    Change detection is digest-based; see C<subscribe-computed>. Pass
+    C<:identity-check-only> when the compute result is replaced
+    wholesale per change. The callback always receives the live
+    compute result. )
 method subscribe-with-callback(Str:D $id, &compute, &callback, Selkie::Widget $widget,
                                Bool :$identity-check-only = False) {
     if $!pending-unsubscribes{$id} {
@@ -715,7 +763,6 @@ method subscribe-with-callback(Str:D $id, &compute, &callback, Selkie::Widget $w
         type       => 'callback',
         compute    => &compute,
         callback   => &callback,
-        last-value => $UNSET,
         widget     => $widget,
         deep       => !$identity-check-only,
     };
@@ -792,6 +839,10 @@ method subscription-count(--> Int) {
     explicitly only when you need to force state resolution outside
     the main loop (e.g. bootstrapping state before C<run> starts). )
 method tick(--> Bool) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.tick', cat => 'store',
+            args => %(subscriptions => %!subscriptions.elems))
+        !! Nil;
     my $had-events = self!process-queue;
     # Push-based path subs: fire only subscribers whose paths
     # overlap with writes that happened during this tick (or any
@@ -809,7 +860,15 @@ method tick(--> Bool) {
     # Signal "activity happened this tick" back to the event loop so
     # it can keep the tick rate hot instead of falling to the idle
     # ladder. Priming is internal and doesn't count as real activity.
-    ($had-events || $had-writes).Bool;
+    my Bool $activity = ($had-events || $had-writes).Bool;
+    with $span {
+        .finish(
+            had_events => $had-events,
+            had_writes => $had-writes,
+            activity   => $activity,
+        );
+    }
+    $activity;
 }
 
 #|( Drain C<@!dirty-paths> and fire every push subscription whose
@@ -818,9 +877,14 @@ method tick(--> Bool) {
     / exact). Dedupe: a sub only fires once per flush even if
     multiple writes match it. After dispatching, the dirty-path set
     is cleared. Firing still respects value-change semantics:
-    C<!values-equal> gates whether C<&callback> / C<mark-dirty>
+    C<!sub-changed> gates whether C<&callback> / C<mark-dirty>
     actually runs, so no-op writes don't produce spurious fires. )
 method !flush-push-subs() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.subscriptions.push-flush', cat => 'store',
+            args => %(dirty_paths => @!dirty-paths.elems))
+        !! Nil;
+    my Int $fired = 0;
     # Same defer wrapper as !check-subscriptions — see "Mutation
     # safety" in the module Pod. Path-callbacks fired from here can
     # call unsubscribe / unsubscribe-widget; those calls queue and
@@ -863,34 +927,43 @@ method !flush-push-subs() {
         next unless %!subscriptions{$sub-id}:exists;
         my %sub := %!subscriptions{$sub-id};
         my $current = self.get-in(|%sub<path>);
-        # On the structural-comparison path (default), capture a fresh
-        # snapshot for both the comparison and the new last-value.
-        # The live $current would alias the previous last-value when
-        # callers update via assoc-in (which mutates in place), making
-        # eqv return True and silently suppressing the fire.
-        my $deep = ?%sub<deep>;
-        my $current-snap = $deep ?? self!snapshot-value($current) !! $current;
-        next if self!values-equal($current-snap, %sub<last-value>, :$deep);
+        next unless self!sub-changed(%sub, $current);
         if $!debug-subscriptions {
             self!log-line("  push-sub[$sub-id] fired: " ~ self!fmt-value($current));
         }
-        %sub<last-value> = $current-snap;
         %sub<widget>.mark-dirty if %sub<widget>.defined;
         if (%sub<type> // '') eq 'path-callback' && %sub<callback>.defined {
             %sub<callback>($current);
         }
+        $fired++;
+    }
+    with $span {
+        .finish(candidate_subs => %to-fire.elems, fired => $fired);
     }
 }
 
 method !process-queue(--> Bool) {
-    return False unless @!event-queue;
-
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.process-queue', cat => 'store')
+        !! Nil;
     my $max-iterations = 100;
     my $iteration = 0;
+    my Bool $had-events = False;
+    my Int $event-count = 0;
+    my Int $handler-count = 0;
 
-    while @!event-queue && $iteration++ < $max-iterations {
-        my @batch = @!event-queue;
-        @!event-queue = ();
+    while $iteration++ < $max-iterations {
+        # Swap the queue out under the lock so a concurrent off-thread
+        # dispatch can't land between the copy and the clear (it would
+        # be wiped). Handlers run outside the lock — they may dispatch.
+        my @batch = $!queue-lock.protect: {
+            my @b = @!event-queue;
+            @!event-queue = ();
+            @b
+        };
+        last unless @batch;
+        $had-events = True;
+        $event-count += @batch.elems;
 
         for @batch -> %entry {
             my $event = %entry<event>;
@@ -908,6 +981,7 @@ method !process-queue(--> Bool) {
                 self!log-line("  (no handler)");
             }
             for @handlers -> &handler {
+                $handler-count++;
                 # Event handlers get the same isolation as effect
                 # handlers — a buggy `register-handler` callback
                 # shouldn't kill the dispatch loop and crash the TUI.
@@ -915,6 +989,10 @@ method !process-queue(--> Bool) {
                 # inside the __effect-error chain itself.
                 my @effects;
                 {
+                    my $handler-span = Selkie::Trace.enabled
+                        ?? Selkie::Trace.start('store.handler', cat => 'store',
+                            args => %(event => $event, handlers => @handlers.elems))
+                        !! Nil;
                     CATCH {
                         default {
                             self!log-line("[event-handler-error] $event: {.message}")
@@ -931,13 +1009,23 @@ method !process-queue(--> Bool) {
                         }
                     }
                     @effects = handler(self, %payload);
+                    with $handler-span {
+                        .finish(effects => @effects.elems);
+                    }
                 }
                 self!apply-effects(@effects, :event($event)) if @effects;
             }
         }
     }
 
-    True;
+    with $span {
+        .finish(
+            iterations => $iteration - 1,
+            events     => $event-count,
+            handlers   => $handler-count,
+        );
+    }
+    $had-events;
 }
 
 method !apply-effects(@effects, Str :$event) {
@@ -955,12 +1043,19 @@ method !apply-effects(@effects, Str :$event) {
 }
 
 method !run-effect(Str:D $fx-name, $fx-params, Str :$event) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.effect', cat => 'store',
+            args => %(name => $fx-name, event => $event // ''))
+        !! Nil;
     if $!debug-effects {
         self!log-line("  → $fx-name: " ~ self!fmt-value($fx-params));
     }
     my &handler = %!fx-handlers{$fx-name};
     unless &handler {
         self!log-line("    (unknown effect '$fx-name')") if $!debug-effects;
+        with $span {
+            .finish(known => False);
+        }
         return;
     }
     {
@@ -1003,9 +1098,18 @@ method !run-effect(Str:D $fx-name, $fx-params, Str :$event) {
         }
         handler(self, $fx-params);
     }
+    with $span {
+        .finish(known => True);
+    }
 }
 
 method !check-subscriptions() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.subscriptions.pull-check', cat => 'store',
+            args => %(subscriptions => %!subscriptions.elems))
+        !! Nil;
+    my Int $checked = 0;
+    my Int $fired = 0;
     # See "Mutation safety" in the module Pod. The flag tells
     # `unsubscribe` to queue removals; the LEAVE block runs whether
     # we exit normally or by exception, so we never wedge the store.
@@ -1031,86 +1135,153 @@ method !check-subscriptions() {
         # Push-handled types bypass the per-tick walk entirely —
         # they fire from C<!flush-push-subs> on actual writes.
         next if (%sub<type> // '') eq any('path', 'path-callback');
+        $checked++;
 
-        my $current = do given %sub<type> {
-            when 'computed' | 'callback' { %sub<compute>(self) }
-        };
+        my $current;
+        {
+            my $compute-span = Selkie::Trace.enabled
+                ?? Selkie::Trace.start('store.subscription.compute', cat => 'store',
+                    args => %(id => $id, type => (%sub<type> // '')))
+                !! Nil;
+            $current = do given %sub<type> {
+                when 'computed' | 'callback' { %sub<compute>(self) }
+            };
+            with $compute-span {
+                .finish;
+            }
+        }
 
-        # See the parallel block in !flush-push-subs for the rationale:
-        # mutable container compute results need a structural snapshot
-        # to detect deep-write changes that leave the container's
-        # identity intact.
-        my $deep = ?%sub<deep>;
-        my $current-snap = $deep ?? self!snapshot-value($current) !! $current;
-        unless self!values-equal($current-snap, %sub<last-value>, :$deep) {
+        if self!sub-changed(%sub, $current) {
+            $fired++;
             if $!debug-subscriptions {
                 self!log-line("  sub[$id] fired: " ~ self!fmt-value($current));
             }
-            %sub<last-value> = $current-snap;
             %sub<widget>.mark-dirty if %sub<widget>.defined;
             if %sub<type> eq 'callback' && %sub<callback>.defined {
                 %sub<callback>($current);
             }
         }
     }
-}
-
-#|( Compare two subscription values for equality. The C<:deep> flag
-    skips the C<===> identity shortcut and forces a structural C<eqv>
-    compare — necessary for subscriptions over mutable nested data
-    where the in-place mutation leaves the container's identity
-    unchanged but its contents differ. Set by default on all subscribe
-    paths; opt out via C<:identity-check-only> on the C<subscribe*>
-    methods when the watched value is a fresh allocation per write. )
-method !values-equal($a, $b, Bool :$deep --> Bool) {
-    return True if !$a.defined && !$b.defined;
-    return False if !$a.defined || !$b.defined;
-    return True if !$deep && $a === $b;
-    # PERF INSTRUMENTATION (temporary): log eqv compares that take >20 ms.
-    # Gated on SELKIE_PERF_LOG env var. Writes via spurt :append because
-    # Cantina mutes fd 2 to keep stderr from corrupting the TUI; `note`
-    # would silently drop. Revert after ComfyUI lag root-caused.
-    if %*ENV<SELKIE_PERF_LOG> {
-        my $start = now;
-        my $eq = try { $a eqv $b };
-        my $elapsed = (now - $start).Num;
-        if $elapsed > 0.020e0 {
-            my $ts = now.Rat.fmt('%.3f');
-            # Include WHICH to disambiguate "same object eqv'd" vs
-            # "different objects eqv'd" — if WHICHs match, === should
-            # have shortcut and the eqv is bogus.
-            my $a-id = try { $a.WHICH.Str } // '?';
-            my $b-id = try { $b.WHICH.Str } // '?';
-            my $a-elems = try { $a.elems } // '?';
-            my $b-elems = try { $b.elems } // '?';
-            try spurt '/tmp/selkie-perf.log',
-                "[$ts] [eqv {$elapsed.fmt('%.4f')}s] {$a.WHAT.^name}\#{$a-id}(elems=$a-elems) vs {$b.WHAT.^name}\#{$b-id}(elems=$b-elems) same-which={$a-id eq $b-id}\n",
-                :append;
-        }
-        return $eq // False;
+    with $span {
+        .finish(checked => $checked, fired => $fired);
     }
-    my $eq = try { $a eqv $b };
-    $eq // False;
 }
 
-#|( Recursive deep clone for subscription change-detection. Returns a
-    fresh Hash / Array at every container level so subsequent in-place
-    mutations of the live store value can't alias back to the captured
-    snapshot. Scalar leaves (Str, Int, Num, Bool, type objects) are
-    returned as-is — they're immutable, so sharing the reference is
-    safe. Used on the structural-comparison path (the default); the
-    C<:identity-check-only> fast path skips this work. )
-method !snapshot-value($v) {
-    return $v unless $v.defined;
+# Hard ceiling on digest recursion so a cyclic or pathologically deep
+# store value can never hang the change-detection walk.
+my constant DIGEST-MAX-DEPTH = 40;
+
+#|( Content digest of a subscription value, used for change detection.
+    Folds Hashes (canonical, key-sorted) and Arrays structurally, and
+    keys most leaves — value type OR object — by C<.WHICH>. C<Blob>/C<Buf>
+    leaves are compact type/byte-count/C<.WHICH> tokens so large image
+    binaries are never traversed byte-by-byte through a parent structure.
+    The result is a single Str, so comparing two digests is a flat string
+    compare instead of C<eqv>'s reflective per-field walk — ~1000× cheaper
+    on a rich object like a chat C<Message> carrying ~1 K tokens of text.
+
+    C<.WHICH> at a leaf does the right thing both ways: for a value type
+    it is content-derived (two equal C<Str>s share it, so a fingerprint
+    C<Str> recomputed each tick compares by content), and for a reference
+    it is identity (a wholesale-replaced record reads as changed; the
+    same instance reads as unchanged).
+
+    We deliberately do NOT fold an object's attributes. The store holds
+    not only plain data records but references like the focused widget,
+    whose attribute graph contains native plane handles (which read back
+    as the NQP null and can't be passed on) and parent<->child cycles
+    (which would explode the walk). Identity is the correct comparison
+    for those, and for an immutable, replace-wholesale record it is also
+    exact — a content change is always a fresh instance. The only cost is
+    that a no-op write re-reading identical rows into fresh objects fires
+    one cheap re-render. C<DIGEST-MAX-DEPTH> bounds a pathologically deep
+    (or self-referential) Hash / Array. )
+method !value-digest($v, Int $depth = 0 --> Str) {
+    return '∞' if $depth > DIGEST-MAX-DEPTH;
+    # Every undefined value digests to one token. The previous comparison
+    # treated all undefined as equal (its `!a.defined && !b.defined` short-
+    # circuit), and `get-in` legitimately returns different undefined
+    # sentinels for the same logical "no value" — Nil when an intermediate
+    # is missing, the Any leaf when only the final key is absent — so a
+    # type-tagged marker would spuriously fire on an unrelated sibling write.
+    return 'U' unless $v.defined;
     if $v ~~ Associative {
-        my %out;
-        %out{$_} = self!snapshot-value($v{$_}) for $v.keys;
-        return %out;
+        return '{' ~ $v.keys.sort.map(-> $k {
+            $k ~ '=' ~ self!value-digest($v{$k}, $depth + 1)
+        }).join(';') ~ '}';
+    }
+    if $v ~~ Blob {
+        # Blob/Buf can be megabytes of image data. Treat them as a leaf
+        # before the Positional branch so subscription digests never walk
+        # every byte of a parent Hash/Array that happens to contain one.
+        return 'B(' ~ $v.^name ~ ':' ~ $v.bytes ~ ':' ~ $v.WHICH.Str ~ ')';
     }
     if $v ~~ Positional {
-        return $v.list.map({ self!snapshot-value($_) }).Array;
+        return '[' ~ $v.list.map({ self!value-digest($_, $depth + 1) }).join(';') ~ ']';
     }
-    $v;
+    # Any other leaf — value type OR object — by its C<.WHICH>:
+    # content-derived for value types (two equal Strs share it, so a
+    # fingerprint Str recomputed per tick compares by content), and
+    # identity for references (a wholesale-replaced record reads as
+    # changed; the same instance reads as unchanged).
+    #
+    # We deliberately do NOT fold an object's attributes. The store holds
+    # not just plain data records but things like the focused Selkie
+    # widget, whose attribute graph has native plane handles (which read
+    # back as the NQP null and can't even be passed on) and parent<->child
+    # cycles (which would explode the walk). Identity is the right
+    # comparison for those, and for Cantina's immutable, replace-wholesale
+    # records identity is also exact (a content change is always a new
+    # instance). The cost is a no-op reload that re-reads identical rows
+    # into fresh objects firing one cheap re-render — rare and bounded.
+    $v.WHICH.Str;
+}
+
+#|( Decide whether a subscription's watched value changed since its last
+    fire, updating the subscription's cached comparison state in place.
+    Returns True when the caller should fire (mark dirty / run callback).
+
+    Two regimes, keyed on C<%sub<deep>>:
+
+    =item B<Structural> (the default): the value may be mutated in place
+      (e.g. C<assoc-in> into a nested Hash), so we always recompute the
+      content digest and compare. A deep mutation that leaves the
+      container's identity intact is still caught — the mutated leaf's
+      C<.WHICH> changes the digest.
+
+    =item B<Replace-only> (C<:identity-check-only>): the value is
+      guaranteed to be replaced wholesale on every real change, never
+      mutated in place. An C<===> pre-check then short-circuits unchanged
+      ticks (same instance / same value) without computing a digest at
+      all — the hot path during streaming, where the watched Array keeps
+      its identity. On an identity change we still digest, so an
+      equal-content replacement (a no-op reload re-reading the same rows
+      into fresh objects) does NOT spuriously fire.
+
+    This replaces the old snapshot-and-C<eqv> machinery with the same
+    observable behaviour but a flat C<.WHICH>-token string compare. )
+method !sub-changed(%sub, $current --> Bool) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.subscription.digest', cat => 'store',
+            args => %(type => (%sub<type> // ''), deep => (%sub<deep> // False)))
+        !! Nil;
+    my $primed = %sub<last-digest>:exists;
+    unless %sub<deep> {
+        if $primed && $current === %sub<last-raw> {
+            with $span {
+                .finish(short_circuit => True, changed => False);
+            }
+            return False;
+        }
+        %sub<last-raw> = $current;
+    }
+    my $digest = self!value-digest($current);
+    my $changed = !$primed || $digest ne %sub<last-digest>;
+    %sub<last-digest> = $digest;
+    with $span {
+        .finish(short_circuit => False, changed => $changed);
+    }
+    $changed;
 }
 
 method !deep-merge(%updates) {

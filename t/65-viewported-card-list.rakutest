@@ -26,7 +26,7 @@ sub add-stub($list, Int :$height = 5) {
     $widget;
 }
 
-plan 17;
+plan 18;
 
 subtest "construction defaults" => {
     plan 5;
@@ -129,6 +129,25 @@ subtest "clear-items resets state" => {
     is $list.selected, 0, "selection reset";
     is $list.scroll-offset, 0, "offset reset";
     is $list.content-height, 0, "content height reset";
+};
+
+subtest "remove-index removes one card and clamps state" => {
+    plan 7;
+    my $list = Selkie::Widget::ViewportedCardList.new;
+    $list.resize(5, 40);
+    add-stub($list, height => 3);
+    add-stub($list, height => 4);
+    add-stub($list, height => 5);
+    $list.select-index(2);
+
+    ok $list.remove-index(1), "remove existing index succeeds";
+    is $list.count, 2, "count decremented";
+    is $list.content-height, 8, "content-height subtracts removed height";
+    is $list.selected, 1, "selection clamps to last remaining card";
+    is $list.scroll-offset, 3, "offset clamps to new max";
+
+    nok $list.remove-index(99), "out-of-bounds remove is a no-op";
+    is $list.count, 2, "count unchanged after out-of-bounds remove";
 };
 
 subtest "bottom-anchor flag is accepted" => {

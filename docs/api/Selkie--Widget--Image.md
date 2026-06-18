@@ -16,13 +16,25 @@ my $img = Selkie::Widget::Image.new(
 );
 
 $img.set-file('new-avatar.png');
+
+# Or render straight from decoded pixels you already have in memory.
+# Pass a stable :id so the render cache never compares the bytes.
+$img.set-rgba($rgba-bytes, :width(640), :height(480), :id("frame-42"));
+
 $img.clear-image;
 ```
 
 DESCRIPTION
 ===========
 
-Loads and renders an image file onto its plane. If the terminal supports pixel graphics — Sixel, Kitty graphics protocol, iTerm2 inline images (notcurses unifies all three behind `NCBLIT_PIXEL`) — full-resolution pixels are rendered. Otherwise notcurses falls back to Unicode block / quadrant / braille art.
+Loads and renders an image onto its plane. If the terminal supports pixel graphics — Sixel, Kitty graphics protocol, iTerm2 inline images (notcurses unifies all three behind `NCBLIT_PIXEL`) — full-resolution pixels are rendered. Otherwise notcurses falls back to Unicode block / quadrant / braille art.
+
+Two source ingresses
+--------------------
+
+An Image can be fed from a **file path** (`set-file`, decoded by notcurses via `ncvisual_from_file`) or from **raw RGBA pixels in memory** (`set-rgba`, blitted via `ncvisual_from_rgba`). The RGBA path is for images you already hold as pixels — decoded yourself, generated, or sourced from somewhere you don't want to round-trip through a file; the caller produces the pixel buffer and hands it over. Everything downstream of `$!visual` (scaling, blitting, the clip-only crop path, teardown) is identical for both sources.
+
+The render cache keys on a small **source-id** string (the path, a caller-supplied id, or a gen counter) — never the pixel buffer — so a re-render never pays the cost of comparing two multi-megabyte buffers.
 
 Rendering model
 ---------------
@@ -79,6 +91,10 @@ SEE ALSO
 
   * [Selkie::EffectiveBounds](Selkie--EffectiveBounds.md) — value class returned by the bounds intersection helper
 
+### has Buf $!rgba-buf
+
+Raw-RGBA source, the in-memory alternative to `$!file`. When set, `!load` builds the visual via `ncvisual_from_rgba` instead of `ncvisual_from_file`, so an image can be rendered straight from decoded pixels in memory (the caller produces the RGBA bytes and hands them to us). `$!rgba-buf` is a tightly-packed 4-band RGBA buffer of `$!rgba-w × $!rgba-h × 4` bytes. We retain the caller's `Buf` **by reference** (no copy) because the clip-only reload-before-rescale path (`!ensure-scaled-visual`) rebuilds the visual from the pristine source on every rescale; `!load` passes `nativecast(Pointer, $!rgba-buf)` straight to `ncvisual_from_rgba`, which copies the pixels into its own buffer. Memory cost: the one `w × h × 4` Buf, shared by reference with whatever else holds it (e.g. a decode cache, or several Image widgets showing the same picture).
+
 ### has Bool $.clip-only
 
 When True, partial-clip rendering (`render-viewport-crop`, called by row-scrolling containers like `ViewportedCardList`) preserves the image's natural scale and on-screen position: the image is rendered as it would appear when fully visible, and rows / columns outside the visible viewport are simply not emitted. Defaults to False — the standard behaviour, where the visible cell rectangle is filled with a scaled-down crop of the source. Use this when you have a stack of images inside a row-scrolling list and want the picture to feel pinned to its host card rather than breathing in and out as the card slides past the viewport edge. The cost is that fully-clipped images (no visible cells overlap the natural image rectangle) produce no output — exactly the desired behaviour, but worth knowing.
@@ -86,6 +102,14 @@ When True, partial-clip rendering (`render-viewport-crop`, called by row-scrolli
 ### has Int $!last-abs-y
 
 Cached state from the previous successful blit. Compared each render against the live notcurses values; when they diverge we tear down + re-blit. Cleared by `destroy-blit-plane`.
+
+### has Str $!last-source-id
+
+Render-cache identity of the source displayed at the last successful blit. A small string — the file path, a caller-supplied id, or an auto-incrementing gen counter — compared against `$!source-id` each render. It is NEVER the pixel bytes: comparing two multi-MB buffers (a 4 MB-vs-4 MB `eqv` every frame) is exactly the cost this token avoids.
+
+### has Str $!source-id
+
+Identity of the current source. set-file uses the path; set-rgba uses the caller's `:id` (a stable token like `"frame-42"`) or, absent that, `"gen-N"` from `$!source-gen`.
 
 ### method logical-height
 
@@ -122,6 +146,14 @@ method has-blit-plane() returns Bool
 
 True when an active blit-plane currently exists.
 
+### method source-id
+
+```raku
+method source-id() returns Str
+```
+
+The render-cache identity of the current source (path / caller id / gen token). Exposed for tests; not part of the rendering contract.
+
 ### method set-file
 
 ```raku
@@ -130,7 +162,20 @@ method set-file(
 ) returns Mu
 ```
 
-Swap the displayed image. No-op if the same path is already loaded. Triggers a re-blit on the next render via the dirty cascade.
+Swap the displayed image to a file path. No-op if the same path is already loaded (and no RGBA source is active). Triggers a re-blit on the next render via the dirty cascade.
+
+### method set-rgba
+
+```raku
+method set-rgba(
+    Buf:D $rgba,
+    Int:D :$width! where { ... },
+    Int:D :$height! where { ... },
+    Str :$id
+) returns Mu
+```
+
+Display an image straight from decoded RGBA pixels in memory — the privacy-preserving alternative to `set-file`. `$rgba` must be a tightly-packed 4-band buffer of exactly `$width × $height × 4` bytes (R, G, B, A order), the layout consumed by `ncvisual_from_rgba`. Pass a stable `:id` identifying the content (e.g. a key like `"frame-42"`) so the render cache can tell when the image has actually changed without ever comparing the pixel bytes. When omitted, each call is treated as new content (an internal gen counter), which is correct but forces a re-blit on every set. **Ownership:** the `Buf` is retained **by reference**, not copied — `!load` hands its storage straight to `ncvisual_from_rgba` (which makes its own copy). The caller must therefore treat the buffer as immutable for the widget's lifetime; do not mutate it in place after handing it over. Sharing one buffer across several Image widgets is fine (and cheap) precisely because nothing here writes to it. =begin code :lang<raku> # $rgba-bytes: a width×height×4 Buf you produced however you like $widget.set-rgba($rgba-bytes, :width(640), :height(480), :id("frame-42")); =end code
 
 ### method clear-image
 
@@ -138,7 +183,7 @@ Swap the displayed image. No-op if the same path is already loaded. Triggers a r
 method clear-image() returns Mu
 ```
 
-Unload the current image and clear the widget.
+Unload the current image and clear the widget (file or RGBA source).
 
 ### method ensure-scaled-visual
 

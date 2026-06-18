@@ -1,0 +1,58 @@
+use Test;
+use lib 'lib';
+
+use Selkie::Trace;
+
+plan 3;
+
+sub tmp-path(Str:D $suffix --> Str) {
+    $*TMPDIR.add("selkie-trace-{$*PID}-{now.Int}-$suffix").Str;
+}
+
+subtest "off mode records nothing" => {
+    plan 2;
+    Selkie::Trace.init(mode => 'off');
+    nok Selkie::Trace.enabled, "trace disabled";
+    is Selkie::Trace.mode, 'off', "mode reports off";
+    Selkie::Trace.shutdown;
+};
+
+subtest "trace mode writes Chrome Trace JSON" => {
+    plan 5;
+    my $path = tmp-path('trace.json');
+    Selkie::Trace.init(mode => 'trace', trace-path => $path);
+    ok Selkie::Trace.trace-enabled, "trace mode enabled";
+    ok $path.IO.e, "trace file is created at init";
+    my $span = Selkie::Trace.start('test.span', cat => 'test', args => %(thing => 'value'));
+    sleep 0.01;
+    $span.finish(ok => True);
+    Selkie::Trace.instant('test.instant', cat => 'test', args => %(n => 1));
+    Selkie::Trace.shutdown;
+
+    ok $path.IO.e, "trace file written";
+    my $json = $path.IO.slurp;
+    like $json, /'"traceEvents"'/, "trace file has traceEvents";
+    like $json, /'test.span'/, "trace file has span event";
+    $path.IO.unlink if $path.IO.e;
+};
+
+subtest "slow mode writes thresholded JSONL spans" => {
+    plan 4;
+    my $path = tmp-path('slow.jsonl');
+    Selkie::Trace.init(
+        mode      => 'slow',
+        slow-path => $path,
+        slow-ms   => 0e0,
+    );
+    ok Selkie::Trace.slow-enabled, "slow mode enabled";
+    my $span = Selkie::Trace.start('slow.span', cat => 'test');
+    sleep 0.01;
+    $span.finish(answer => 42);
+    Selkie::Trace.shutdown;
+
+    ok $path.IO.e, "slow file written";
+    my $jsonl = $path.IO.slurp;
+    like $jsonl, /'slow.span'/, "slow file has span";
+    like $jsonl, /'"dur_ms"'/, "slow file has duration";
+    $path.IO.unlink if $path.IO.e;
+};

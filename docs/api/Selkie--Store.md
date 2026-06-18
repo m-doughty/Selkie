@@ -26,7 +26,8 @@ $store.subscribe-with-callback(
     $label,
 );
 
-# Fire an event from anywhere — it's queued and processed on the next tick
+# Fire an event from anywhere — any thread, even — it's queued and
+# processed on the next tick. The queue is lock-protected.
 $store.dispatch('counter/inc');
 ```
 
@@ -57,6 +58,11 @@ Why go through all this ceremony versus just mutating state? Because:
   * Subscriptions **derive** UI from state — you don't manually sync widgets with state
 
 You don't have to use the store. For small apps, widget Supplies taped directly to side-effecting code works fine. The store shines when shared state grows — multiple widgets reading the same data, actions that cascade, async workflows with multiple steps.
+
+Thread safety
+-------------
+
+`dispatch` is the **only** store method that may be called from a thread other than the main loop. The event queue is lock-protected, so worker threads — the `async` effect's on-success / on-failure dispatches, or app-owned `start` blocks reporting progress — can enqueue concurrently with the main loop's drain without losing events. Everything else (handlers, effects, subscriptions, `tick`, state reads and writes) runs on the main loop thread; off-thread dispatches are simply picked up on the next tick. To get work *onto* a worker thread, use the `async` effect; to get results *back*, dispatch — never touch state directly from a worker.
 
 EXAMPLES
 ========
@@ -210,45 +216,34 @@ Mutations from outside a walk — the common case, a handler running in `!proces
 
 The invariant the walks maintain: `%!subscriptions` and `%!push-subs-by-key` are never mutated while a walk is iterating them. Earlier implementations relied on `:exists` guards plus `.keys.List` snapshots, but neither survived realistic load (App::Cantina character changes cascade ~120 `unsubscribe` calls through one callback firing); the typed eager Array snapshot (`my Str:D @ids = %!subscriptions.keys`) plus the queued-mutation discipline above is what actually holds.
 
-Equality semantics
-------------------
+Equality semantics — content digests
+------------------------------------
 
-Subscription computes are compared against the previous value with a two-stage check: identity (`===`) first, then value equality (`eqv`) if that fails. `eqv` does deep comparison on arrays and hashes, so subscriptions that return the same content in a fresh array instance don't fire spuriously.
+Change detection compares a **content digest** of the watched value against the previous one (see `!value-digest` / `!sub-changed`). The digest folds Hashes (key-sorted) and Arrays structurally and keys most leaves — value type or object — by `.WHICH`. `Blob`/`Buf` values are also leaves, but include only type, byte count, and `.WHICH` so a parent Hash containing image bytes never folds the bytes themselves. Comparing two digests is then a flat string compare, which replaced a per-field structural `eqv` walk: on a chat `Message` carrying ~1 K tokens of text that is ~1000× cheaper, because `eqv` pays reflective per-attribute dispatch.
+
+`.WHICH` at a leaf cuts both ways correctly. For a **value type** it is content-derived (two equal `Str`s share it), so a fingerprint `Str` recomputed each tick compares by content. For a **reference** it is identity: a wholesale-replaced record reads as changed, the same instance as unchanged.
+
+Object attributes are **not** folded. The store holds more than plain data records — e.g. the focused widget, whose attribute graph has native plane handles (which surface as the NQP null) and parent/child cycles that would explode a recursive fold. Identity is the right comparison there, and for Cantina's immutable, replace-wholesale records it is also exact (a content change is always a fresh instance). The only cost is a no-op write that re-reads identical rows into fresh objects firing one cheap re-render.
 
 Mutable nested data and `:identity-check-only`
 ----------------------------------------------
 
-Change detection on subscriptions defaults to structural (`eqv`) comparison plus a per-fire snapshot of mutable nested state. That default exists because of a subtle trap with the identity-only check: a subscription on path `a`, plus a caller doing `$store.assoc-in('a', 'b', 'c', :value(42))`. `assoc-in` walks into the live nested Hash and mutates the leaf in place; the Hash at `a` is the same in-memory object before and after the write, so:
-
-  * The subscription's `last-value` still holds a reference to the same Hash.
-
-  * The fresh `get-in('a')` at fire time returns the same reference.
-
-  * An `===` identity check matches → the fire is silently suppressed.
-
-The structural-comparison default sidesteps this. On every fire the framework:
-
-  * Snapshots the value (deep clone of nested Hashes / Arrays; scalar leaves passed through) so subsequent in-place mutations don't compare equal to the captured snapshot.
-
-  * Compares the next value structurally against the snapshot via `eqv`.
+The default ("structural") regime recomputes the digest on every fire. That sidesteps the in-place-mutation trap: a subscription on path `a`, plus a caller doing `$store.assoc-in('a', 'b', 'c', :value(42))`. `assoc-in` mutates a leaf inside the live nested Hash, so the Hash at `a` is the *same* object before and after — a bare `===` identity check would match and silently suppress the fire. Re-digesting catches it, because the mutated leaf's `.WHICH` moved.
 
 ```raku
 # Watch a mutable nested hash. The default just works — deep
 # assoc-in writes under <prefs> are detected even though the prefs
 # Hash reference itself is unchanged.
 $store.subscribe('prefs-changed', <prefs>, $widget);
-
-# Writes that would be suppressed under identity-only comparison
-# now fire correctly:
 $store.assoc-in('prefs', 'theme', :value('dark'));   # fires
 $store.assoc-in('prefs', 'lang',  :value('en'));     # fires
 ```
 
-Pass `:identity-check-only` when the watched value is guaranteed to be a fresh allocation per write — a Str, an Int, a Bool, a derived count, a freshly-constructed summary Hash. That path skips the snapshot cost and uses `===`-then-`eqv` as the cheaper fast path.
+Pass `:identity-check-only` when the watched value is **replaced wholesale** on every real change — never mutated in place. It adds an `===` pre-check: an unchanged tick (the same instance / value as last fire) short-circuits without computing a digest at all — the hot path during streaming, where a watched Array keeps its identity across many no-op ticks. On an identity change the digest is still computed, so an equal-content replacement does not fire. Do **not** use it on a value you mutate in place (`assoc-in` on a deep child) — the `===` shortcut would miss the write.
 
 The flag exists on `subscribe`, `subscribe-path-callback`, `subscribe-computed`, and `subscribe-with-callback`.
 
-**Migration from pre-0.8.0 Selkie**: the old `:deep-equality-check` flag is removed. Drop the flag — the safe behaviour is now the default. Pass `:identity-check-only` at any call site that was previously relying on the identity-only fast path.
+**Migration from pre-0.8.0 Selkie**: the old `:deep-equality-check` flag is removed. Drop the flag — the safe behaviour is now the default. Pass `:identity-check-only` at any call site whose value is replaced wholesale and that fires on a hot path.
 
 SEE ALSO
 ========
@@ -316,7 +311,7 @@ method dispatch(
 ) returns Mu
 ```
 
-Enqueue an event for processing on the next tick. The event name is routed to every handler registered for that name; their returned effects are applied in order.
+Enqueue an event for processing on the next tick. The event name is routed to every handler registered for that name; their returned effects are applied in order. Safe to call from any thread: the queue is lock-protected, so worker threads (async fx callbacks, app-owned `start` blocks) can dispatch concurrently with the main loop's drain without losing events. Off-thread dispatches are picked up on the next main-loop tick.
 
 ### method register-handler
 
@@ -361,7 +356,7 @@ method subscribe(
 ) returns Mu
 ```
 
-Subscribe a widget to a state path. When the value at the path changes, the widget is marked dirty on the next tick. The `$id` identifies the subscription for later `unsubscribe` — use a unique name per subscription. Push-based: the store pushes a notification to this subscription only when a write touches the path (exact, ancestor, or descendant — see the push-sub dispatch block at the top of the file). Idle ticks with no writes do zero work per subscription. Initial prime (marking the widget dirty so its first render happens) runs synchronously here. Change detection defaults to structural (`eqv`) comparison — correct for mutable containers (Hash / Array) updated in place by `assoc-in` on a deep child, where the ancestor's reference is unchanged across the write. The historical default was identity- only (`===`), which silently suppressed those writes; the safe behaviour is now opt-out via `:identity-check-only` for paths whose value is guaranteed to be a fresh allocation on each write. See **MUTABLE NESTED DATA** in this module's Pod.
+Subscribe a widget to a state path. When the value at the path changes, the widget is marked dirty on the next tick. The `$id` identifies the subscription for later `unsubscribe` — use a unique name per subscription. Push-based: the store pushes a notification to this subscription only when a write touches the path (exact, ancestor, or descendant — see the push-sub dispatch block at the top of the file). Idle ticks with no writes do zero work per subscription. Initial prime (marking the widget dirty so its first render happens) runs synchronously here. Change detection defaults to a content digest (see **Equality semantics** in this module's Pod) — correct for mutable containers (Hash / Array) updated in place by `assoc-in` on a deep child, where the ancestor's reference is unchanged across the write. The historical default was identity-only (`===`), which silently suppressed those writes; opt back into an `===` pre-check via `:identity-check-only` for paths whose value is replaced wholesale on each write. See **MUTABLE NESTED DATA** in this module's Pod.
 
 ### method subscribe-path-callback
 
@@ -375,7 +370,7 @@ method subscribe-path-callback(
 ) returns Mu
 ```
 
-Subscribe to a state path with a callback — fires `&callback($new-value)` on any real change to the path (exact, ancestor write, or descendant write that replaced the subtree). No compute function needed: the path IS the watched expression. Also marks the owning widget dirty so it re-renders after the callback configures it. Use when your widget needs reconfiguration on change (e.g. `set-items` on a list, `set-text` on a label) rather than just re-rendering the same computed output. Equivalent to `subscribe-with-callback` with a trivial compute closure, but without the per-tick closure invocation cost — push-based like `subscribe`. Change detection defaults to structural comparison, mirroring `subscribe`. Pass `:identity-check-only` when the watched path's value is a fresh allocation per write. The callback always receives the live current value; only the change-gate uses the snapshot.
+Subscribe to a state path with a callback — fires `&callback($new-value)` on any real change to the path (exact, ancestor write, or descendant write that replaced the subtree). No compute function needed: the path IS the watched expression. Also marks the owning widget dirty so it re-renders after the callback configures it. Use when your widget needs reconfiguration on change (e.g. `set-items` on a list, `set-text` on a label) rather than just re-rendering the same computed output. Equivalent to `subscribe-with-callback` with a trivial compute closure, but without the per-tick closure invocation cost — push-based like `subscribe`. Change detection is digest-based, mirroring `subscribe`. Pass `:identity-check-only` when the watched path's value is replaced wholesale per write. The callback always receives the live current value; only the change-gate computes the digest.
 
 ### method subscribe-computed
 
@@ -388,7 +383,7 @@ method subscribe-computed(
 ) returns Mu
 ```
 
-Subscribe a widget to a computed value. `&compute` receives the store each tick and should return the value. The widget is marked dirty when the return value changes. Change detection defaults to **structural** comparison: the result is snapshotted after each fire and the next fire compares against the snapshot via `eqv`. This correctly handles compute functions that return references into mutable nested state — the common case of `$store.get-in('chat', 'messages')` after an `assoc-in` deep- write, where identity-only comparison sees the same Hash reference and silently suppresses the fire. See **MUTABLE NESTED DATA** in this module's Pod. Set `:identity-check-only` when `&compute` is known to return a fresh value per call (a Str, a Bool, a derived count, a freshly- built Hash) — this skips the snapshot cost.
+Subscribe a widget to a computed value. `&compute` receives the store each tick and should return the value. The widget is marked dirty when the return value changes. Change detection compares a content digest of the result (see **Equality semantics** in this module's Pod). This correctly handles compute functions that return references into mutable nested state — the common case of `$store.get-in('chat', 'messages')` after an `assoc-in` deep-write, where identity-only comparison sees the same Hash reference and silently suppresses the fire. Set `:identity-check-only` when `&compute`'s result is replaced wholesale per change (a fresh Str, a derived count, a freshly-built Hash) — this adds an `===` pre-check that skips the digest on unchanged ticks.
 
 ### method subscribe-with-callback
 
@@ -402,7 +397,7 @@ method subscribe-with-callback(
 ) returns Mu
 ```
 
-Like `subscribe-computed`, but also invokes `&callback` with the new value whenever it changes. Use this when your widget needs to be re-configured (e.g. `set-items` on a list, `set-text` on a label), not just re-rendered. Change detection defaults to structural comparison; see `subscribe-computed`. Pass `:identity-check-only` when the compute function is guaranteed to return fresh values. The callback always receives the live (un-snapshotted) compute result.
+Like `subscribe-computed`, but also invokes `&callback` with the new value whenever it changes. Use this when your widget needs to be re-configured (e.g. `set-items` on a list, `set-text` on a label), not just re-rendered. Change detection is digest-based; see `subscribe-computed`. Pass `:identity-check-only` when the compute result is replaced wholesale per change. The callback always receives the live compute result.
 
 ### method unsubscribe
 
@@ -446,29 +441,29 @@ Process one tick of the store. Drains the event queue (invoking handlers, applyi
 method flush-push-subs() returns Mu
 ```
 
-Drain `@!dirty-paths` and fire every push subscription whose bound path overlaps with any written path — where "overlaps" means either path is a prefix of the other (ancestor / descendant / exact). Dedupe: a sub only fires once per flush even if multiple writes match it. After dispatching, the dirty-path set is cleared. Firing still respects value-change semantics: `!values-equal` gates whether `&callback` / `mark-dirty` actually runs, so no-op writes don't produce spurious fires.
+Drain `@!dirty-paths` and fire every push subscription whose bound path overlaps with any written path — where "overlaps" means either path is a prefix of the other (ancestor / descendant / exact). Dedupe: a sub only fires once per flush even if multiple writes match it. After dispatching, the dirty-path set is cleared. Firing still respects value-change semantics: `!sub-changed` gates whether `&callback` / `mark-dirty` actually runs, so no-op writes don't produce spurious fires.
 
-### method values-equal
+### method value-digest
 
 ```raku
-method values-equal(
-    $a,
-    $b,
-    Bool :$deep
+method value-digest(
+    $v,
+    Int $depth = 0
+) returns Str
+```
+
+Content digest of a subscription value, used for change detection. Folds Hashes (canonical, key-sorted) and Arrays structurally, and keys most leaves — value type OR object — by `.WHICH`. `Blob`/`Buf` leaves are compact type/byte-count/`.WHICH` tokens so large image binaries are never traversed byte-by-byte through a parent structure. The result is a single Str, so comparing two digests is a flat string compare instead of `eqv`'s reflective per-field walk — ~1000× cheaper on a rich object like a chat `Message` carrying ~1 K tokens of text. `.WHICH` at a leaf does the right thing both ways: for a value type it is content-derived (two equal `Str`s share it, so a fingerprint `Str` recomputed each tick compares by content), and for a reference it is identity (a wholesale-replaced record reads as changed; the same instance reads as unchanged). We deliberately do NOT fold an object's attributes. The store holds not only plain data records but references like the focused widget, whose attribute graph contains native plane handles (which read back as the NQP null and can't be passed on) and parent<->child cycles (which would explode the walk). Identity is the correct comparison for those, and for an immutable, replace-wholesale record it is also exact — a content change is always a fresh instance. The only cost is that a no-op write re-reading identical rows into fresh objects fires one cheap re-render. `DIGEST-MAX-DEPTH` bounds a pathologically deep (or self-referential) Hash / Array.
+
+### method sub-changed
+
+```raku
+method sub-changed(
+    %sub,
+    $current
 ) returns Bool
 ```
 
-Compare two subscription values for equality. The `:deep` flag skips the `===` identity shortcut and forces a structural `eqv` compare — necessary for subscriptions over mutable nested data where the in-place mutation leaves the container's identity unchanged but its contents differ. Set by default on all subscribe paths; opt out via `:identity-check-only` on the `subscribe*` methods when the watched value is a fresh allocation per write.
-
-### method snapshot-value
-
-```raku
-method snapshot-value(
-    $v
-) returns Mu
-```
-
-Recursive deep clone for subscription change-detection. Returns a fresh Hash / Array at every container level so subsequent in-place mutations of the live store value can't alias back to the captured snapshot. Scalar leaves (Str, Int, Num, Bool, type objects) are returned as-is — they're immutable, so sharing the reference is safe. Used on the structural-comparison path (the default); the `:identity-check-only` fast path skips this work.
+Decide whether a subscription's watched value changed since its last fire, updating the subscription's cached comparison state in place. Returns True when the caller should fire (mark dirty / run callback). Two regimes, keyed on C<%sub<deep>>: =item **Structural** (the default): the value may be mutated in place (e.g. `assoc-in` into a nested Hash), so we always recompute the content digest and compare. A deep mutation that leaves the container's identity intact is still caught — the mutated leaf's `.WHICH` changes the digest. =item **Replace-only** (`:identity-check-only`): the value is guaranteed to be replaced wholesale on every real change, never mutated in place. An `===` pre-check then short-circuits unchanged ticks (same instance / same value) without computing a digest at all — the hot path during streaming, where the watched Array keeps its identity. On an identity change we still digest, so an equal-content replacement (a no-op reload re-reading the same rows into fresh objects) does NOT spuriously fire. This replaces the old snapshot-and-`eqv` machinery with the same observable behaviour but a flat `.WHICH`-token string compare.
 
 ### method shutting-down
 

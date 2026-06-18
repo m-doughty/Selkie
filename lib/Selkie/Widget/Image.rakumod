@@ -17,17 +17,37 @@ my $img = Selkie::Widget::Image.new(
 );
 
 $img.set-file('new-avatar.png');
+
+# Or render straight from decoded pixels you already have in memory.
+# Pass a stable :id so the render cache never compares the bytes.
+$img.set-rgba($rgba-bytes, :width(640), :height(480), :id("frame-42"));
+
 $img.clear-image;
 
 =end code
 
 =head1 DESCRIPTION
 
-Loads and renders an image file onto its plane. If the terminal supports
+Loads and renders an image onto its plane. If the terminal supports
 pixel graphics — Sixel, Kitty graphics protocol, iTerm2 inline images
 (notcurses unifies all three behind C<NCBLIT_PIXEL>) — full-resolution
 pixels are rendered. Otherwise notcurses falls back to Unicode block /
 quadrant / braille art.
+
+=head2 Two source ingresses
+
+An Image can be fed from a B<file path> (C<set-file>, decoded by
+notcurses via C<ncvisual_from_file>) or from B<raw RGBA pixels in
+memory> (C<set-rgba>, blitted via C<ncvisual_from_rgba>). The RGBA path
+is for images you already hold as pixels — decoded yourself, generated,
+or sourced from somewhere you don't want to round-trip through a file;
+the caller produces the pixel buffer and hands it over. Everything
+downstream of C<$!visual> (scaling, blitting, the clip-only crop path,
+teardown) is identical for both sources.
+
+The render cache keys on a small B<source-id> string (the path, a
+caller-supplied id, or a gen counter) — never the pixel buffer — so a
+re-render never pays the cost of comparing two multi-megabyte buffers.
 
 =head2 Rendering model
 
@@ -126,6 +146,7 @@ use Notcurses::Native::Context;
 use Selkie::Widget;
 use Selkie::EffectiveBounds;
 use Selkie::Tree;
+use Selkie::Trace;
 
 unit class Selkie::Widget::Image does Selkie::Widget;
 
@@ -146,6 +167,26 @@ has Str $!file;
 has NcvisualHandle $!visual;
 has Bool $!loaded = False;
 has NcplaneHandle $!blit-plane;
+
+#|( Raw-RGBA source, the in-memory alternative to C<$!file>. When set,
+    C<!load> builds the visual via C<ncvisual_from_rgba> instead of
+    C<ncvisual_from_file>, so an image can be rendered straight from
+    decoded pixels in memory (the caller produces the RGBA bytes and
+    hands them to us).
+
+    C<$!rgba-buf> is a tightly-packed 4-band RGBA buffer of
+    C<$!rgba-w × $!rgba-h × 4> bytes. We retain the caller's C<Buf> B<by
+    reference> (no copy) because the clip-only reload-before-rescale path
+    (C<!ensure-scaled-visual>) rebuilds the visual from the pristine
+    source on every rescale; C<!load> passes
+    C<nativecast(Pointer, $!rgba-buf)> straight to C<ncvisual_from_rgba>,
+    which copies the pixels into its own buffer. Memory cost: the one
+    C<w × h × 4> Buf, shared by reference with whatever else holds it
+    (e.g. a decode cache, or several Image widgets showing the same
+    picture). )
+has Buf $!rgba-buf;
+has UInt $!rgba-w = 0;
+has UInt $!rgba-h = 0;
 
 # Clip-only mode pre-scales C<$!visual> to its B<cell-aligned> natural
 # rendering pixel dims — i.e. (rcelly × cell-px-y) tall by
@@ -184,7 +225,20 @@ has UInt $!last-rows = 0;
 has UInt $!last-cols = 0;
 has UInt $!last-cell-px-y = 0;
 has UInt $!last-cell-px-x = 0;
-has Str  $!last-file;
+
+#|( Render-cache identity of the source displayed at the last successful
+    blit. A small string — the file path, a caller-supplied id, or an
+    auto-incrementing gen counter — compared against C<$!source-id> each
+    render. It is NEVER the pixel bytes: comparing two multi-MB buffers
+    (a 4 MB-vs-4 MB C<eqv> every frame) is exactly the cost this token
+    avoids. )
+has Str  $!last-source-id;
+
+#|( Identity of the current source. set-file uses the path; set-rgba
+    uses the caller's C<:id> (a stable token like C<"frame-42">) or,
+    absent that, C<"gen-N"> from C<$!source-gen>. )
+has Str  $!source-id;
+has Int  $!source-gen = 0;
 
 #| Height in rows. Same as C<self.rows>; provided for the ScrollView contract.
 method logical-height(--> UInt) { self.rows }
@@ -207,27 +261,127 @@ method file(--> Str) { $!file }
 #| True when an active blit-plane currently exists.
 method has-blit-plane(--> Bool) { $!blit-plane.defined }
 
-#| Swap the displayed image. No-op if the same path is already loaded.
-#| Triggers a re-blit on the next render via the dirty cascade.
+#| The render-cache identity of the current source (path / caller id /
+#| gen token). Exposed for tests; not part of the rendering contract.
+method source-id(--> Str) { $!source-id }
+
+#| Swap the displayed image to a file path. No-op if the same path is
+#| already loaded (and no RGBA source is active). Triggers a re-blit on
+#| the next render via the dirty cascade.
 method set-file(Str $path) {
-    return if $path eq ($!file // '');
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.set-file', cat => 'render',
+            args => %(path => $path,
+                      current => ($!file // ''),
+                      source_id => ($!source-id // '')))
+        !! Nil;
+    my Bool $trace-changed = False;
+    LEAVE { $span.finish(changed => $trace-changed) with $span; }
+    return if !$!rgba-buf.defined && $path eq ($!file // '');
     self!unload;
-    $!file = $path;
+    $!rgba-buf  = Buf;
+    $!rgba-w    = 0;
+    $!rgba-h    = 0;
+    $!file      = $path;
+    $!source-id = $path;
     self.mark-dirty;
+    $trace-changed = True;
 }
 
-#| Unload the current image and clear the widget.
-method clear-image() {
+#|( Display an image straight from decoded RGBA pixels in memory — the
+    privacy-preserving alternative to C<set-file>. C<$rgba> must be a
+    tightly-packed 4-band buffer of exactly C<$width × $height × 4>
+    bytes (R, G, B, A order), the layout consumed by
+    C<ncvisual_from_rgba>.
+
+    Pass a stable C<:id> identifying the content (e.g. a key like
+    C<"frame-42">) so the render cache can tell when the image has
+    actually changed without ever comparing the pixel bytes. When
+    omitted, each call is treated as new content (an internal gen
+    counter), which is correct but forces a re-blit on every set.
+
+    B<Ownership:> the C<Buf> is retained B<by reference>, not copied —
+    C<!load> hands its storage straight to C<ncvisual_from_rgba> (which
+    makes its own copy). The caller must therefore treat the buffer as
+    immutable for the widget's lifetime; do not mutate it in place after
+    handing it over. Sharing one buffer across several Image widgets is
+    fine (and cheap) precisely because nothing here writes to it.
+
+    =begin code :lang<raku>
+    # $rgba-bytes: a width×height×4 Buf you produced however you like
+    $widget.set-rgba($rgba-bytes, :width(640), :height(480),
+                     :id("frame-42"));
+    =end code )
+method set-rgba(Buf:D $rgba, UInt:D :$width!, UInt:D :$height!, Str :$id) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.set-rgba', cat => 'render',
+            args => %(bytes => $rgba.bytes,
+                      width => $width,
+                      height => $height,
+                      id => ($id // '')))
+        !! Nil;
+    my Bool $trace-ok = False;
+    LEAVE { $span.finish(ok => $trace-ok, source_id => ($!source-id // '')) with $span; }
+    my $expected = $width * $height * 4;
+    die "Image.set-rgba: buffer is {$rgba.bytes} bytes but "
+        ~ "width×height×4 = $expected"
+        unless $rgba.bytes == $expected;
     self!unload;
-    $!file = Str;
+    # Retain the caller's Buf by reference — no copy. ncvisual_from_rgba
+    # copies the pixels into the ncvisual's own buffer at !load time, and
+    # the clip-only reload-before-rescale path re-nativecasts this same
+    # Buf, so it just has to stay reachable for the widget's lifetime.
+    $!rgba-buf  = $rgba;
+    $!rgba-w    = $width;
+    $!rgba-h    = $height;
+    $!file      = Str;
+    $!source-id = $id // "gen-{++$!source-gen}";
     self.mark-dirty;
+    $trace-ok = True;
+}
+
+#| Unload the current image and clear the widget (file or RGBA source).
+method clear-image() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.clear-image', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      loaded => $!loaded,
+                      had_blit => $!blit-plane.defined.Bool))
+        !! Nil;
+    self!unload;
+    $!file      = Str;
+    $!rgba-buf  = Buf;
+    $!rgba-w    = 0;
+    $!rgba-h    = 0;
+    $!source-id = Str;
+    self.mark-dirty;
+    $span.finish(ok => True) with $span;
 }
 
 method !load() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.load', cat => 'render',
+            args => %(loaded => $!loaded,
+                      source_id => ($!source-id // ''),
+                      has_rgba => $!rgba-buf.defined.Bool,
+                      file => ($!file // '')))
+        !! Nil;
+    my Str $trace-path = $!rgba-buf.defined ?? 'rgba' !! 'file';
+    my Bool $trace-ok = $!loaded;
+    LEAVE { $span.finish(ok => $trace-ok, path => $trace-path) with $span; }
     return if $!loaded;
-    return without $!file;
-    $!visual = ncvisual_from_file($!file);
+    if $!rgba-buf.defined {
+        # rows = height, rowstride = width × 4 (tightly packed), cols = width.
+        # nativecast hands ncvisual_from_rgba the Buf's storage directly —
+        # no Raku-level copy; notcurses copies internally.
+        $!visual = ncvisual_from_rgba(
+            nativecast(Pointer, $!rgba-buf), $!rgba-h, $!rgba-w * 4, $!rgba-w);
+    } else {
+        return without $!file;
+        $!visual = ncvisual_from_file($!file);
+    }
     $!loaded = $!visual.defined;
+    $trace-ok = $!loaded;
     # A fresh load wipes any prior pre-scaling, so the cache markers
     # need to reset too — otherwise the next render thinks the visual
     # is still at its pre-scale dims and skips a needed re-scale.
@@ -263,6 +417,15 @@ method !load() {
     we reload from the source file to avoid compounding interpolation
     loss from repeated re-scaling of an already-downscaled visual. )
 method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.ensure-scaled-visual', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      cell_px_y => $cell-px-y,
+                      cell_px_x => $cell-px-x))
+        !! Nil;
+    my Str $trace-state = 'start';
+    my Bool $trace-ok = False;
+    LEAVE { $span.finish(ok => $trace-ok, state => $trace-state) with $span; }
     return False unless $!loaded && $!visual.defined;
 
     # Probe geom against the CURRENT visual to find the natural cell
@@ -276,6 +439,7 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
     # Target: cell-aligned natural rendering size.
     my UInt $target-y = ($geom.rcelly.UInt * $cell-px-y);
     my UInt $target-x = ($geom.rcellx.UInt * $cell-px-x);
+    $trace-state = 'zero-target';
     return False if $target-y == 0 || $target-x == 0;
 
     # Already at the right dims — either we pre-scaled to this exact
@@ -283,6 +447,8 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
     if $geom.pixy == $target-y && $geom.pixx == $target-x {
         $!visual-scaled-rpix-y = $target-y;
         $!visual-scaled-rpix-x = $target-x;
+        $trace-ok = True;
+        $trace-state = 'cache-hit';
         return True;
     }
 
@@ -292,6 +458,7 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
     # resizing an already-resized visual compounds interpolation loss.
     self!unload;
     self!load;
+    $trace-state = 'reload-failed';
     return False unless $!loaded;
 
     ncvisual_resize_noninterpolative($!visual, $target-y, $target-x);
@@ -301,15 +468,25 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
         :target-y($target-y), :target-x($target-x),
         :rcelly($geom.rcelly), :rcellx($geom.rcellx),
         :cell-px-y($cell-px-y), :cell-px-x($cell-px-x));
+    $trace-ok = True;
+    $trace-state = 'resized';
     True;
 }
 
 method !unload() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.unload', cat => 'render',
+            args => %(loaded => $!loaded,
+                      source_id => ($!source-id // '')))
+        !! Nil;
+    my Bool $trace-destroyed = False;
     if $!visual {
         ncvisual_destroy($!visual);
         $!visual = NcvisualHandle;
+        $trace-destroyed = True;
     }
     $!loaded = False;
+    $span.finish(destroyed => $trace-destroyed) with $span;
 }
 
 #|( Tear down the current blit-plane and clear the cached state. Sets
@@ -325,6 +502,13 @@ method !unload() {
     the latter returns a Bool which is always defined, so C<without
     Bool> never fires the early-return. Subtle Raku gotcha. )
 method destroy-blit-plane(--> Nil) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.destroy-blit-plane', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      had_blit => $!blit-plane.defined.Bool))
+        !! Nil;
+    my Bool $trace-destroyed = False;
+    LEAVE { $span.finish(destroyed => $trace-destroyed) with $span; }
     return without $!blit-plane;
     # Capture the blit plane's absolute screen rectangle BEFORE
     # destroying it. After destruction the handle is gone and notcurses
@@ -340,12 +524,13 @@ method destroy-blit-plane(--> Nil) {
     ncplane_dim_yx($!blit-plane, $blit-rows, $blit-cols);
 
     ncplane_destroy($!blit-plane);
+    $trace-destroyed = True;
     $!blit-plane = NcplaneHandle;
     $!last-rows  = 0;
     $!last-cols  = 0;
     $!last-abs-y = Int;
     $!last-abs-x = Int;
-    $!last-file  = Str;
+    $!last-source-id = Str;
     $!last-cell-px-y = 0;
     $!last-cell-px-x = 0;
 
@@ -400,23 +585,45 @@ method destroy() {
 #| returning. The blit plane is created lazily on the first render
 #| that actually emits pixels.
 method render() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.render', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      rows => self.rows,
+                      cols => self.cols,
+                      loaded => $!loaded,
+                      clip_only => $!clip-only,
+                      has_blit => $!blit-plane.defined.Bool))
+        !! Nil;
+    my Str $trace-exit = 'done';
+    LEAVE {
+        $span.finish(exit => $trace-exit,
+            loaded => $!loaded,
+            has_blit => $!blit-plane.defined.Bool,
+            last_source_id => ($!last-source-id // '')) with $span;
+    }
+    $trace-exit = 'no-plane';
     return without self.plane;
+    $trace-exit = 'start';
     ncplane_resize_simple(self.plane, self.rows, self.cols);
     ncplane_erase(self.plane);
 
     self!load;
     unless $!loaded {
+        $trace-exit = 'fallback';
         my $style = self.theme.text-dim;
         self.apply-style($style);
-        my $msg = $!file.defined ?? "Cannot load: {$!file.IO.basename}" !! "No image";
+        my $msg = $!file.defined     ?? "Cannot load: {$!file.IO.basename}"
+               !! $!rgba-buf.defined ?? "Cannot load image"
+               !!                        "No image";
         ncplane_putstr_yx(self.plane, self.rows div 2, 1, $msg);
-        self!debug-log("render-fallback", :file($!file));
+        self!debug-log("render-fallback", :file($!file), :source-id($!source-id));
         self!ensure-no-blit;
         self.clear-dirty;
         return;
     }
 
     if self!is-occluded-by-modal {
+        $trace-exit = 'occluded';
         self!debug-log("render-occluded");
         self!ensure-no-blit;
         self.clear-dirty;
@@ -438,6 +645,7 @@ method render() {
     # off the top. render-viewport-crop is the single canonical
     # blit pathway for clip-only images.
     if $!clip-only {
+        $trace-exit = 'clip-only-defer';
         self!debug-log("render-clip-only-defer");
         self!ensure-no-blit;
         self.clear-dirty;
@@ -467,6 +675,7 @@ method render() {
                             && $rect.abs-x == $own-x;
 
     unless $fully-contained {
+        $trace-exit = 'clipped';
         self!debug-log("render-clipped",
             :own-y($own-y), :own-x($own-x),
             :own-rows(self.rows), :own-cols(self.cols),
@@ -494,9 +703,10 @@ method render() {
         && self.cols == $!last-cols
         && $cell-px-y == $!last-cell-px-y
         && $cell-px-x == $!last-cell-px-x
-        && ($!file // '') eq ($!last-file // '');
+        && ($!source-id // '') eq ($!last-source-id // '');
 
     if $unchanged {
+        $trace-exit = 'cache-hit';
         self!debug-log("render-cache-hit");
         self.clear-dirty;
         return;
@@ -509,6 +719,7 @@ method render() {
 
     self.destroy-blit-plane;
     self!emit-blit;
+    $trace-exit = 'reblit';
 
     $!last-abs-y     = $own-y;
     $!last-abs-x     = $own-x;
@@ -516,7 +727,7 @@ method render() {
     $!last-cols      = self.cols;
     $!last-cell-px-y = $cell-px-y;
     $!last-cell-px-x = $cell-px-x;
-    $!last-file      = $!file;
+    $!last-source-id = $!source-id;
 
     self.clear-dirty;
 }
@@ -536,9 +747,29 @@ method render-viewport-crop(
     UInt :$cols!,
     --> Bool
 ) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.render-viewport-crop', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      dest_y => $dest-y,
+                      dest_x => $dest-x,
+                      rows => $rows,
+                      cols => $cols,
+                      source_row => $source-row,
+                      source_col => $source-col,
+                      clip_only => $!clip-only))
+        !! Nil;
+    my Str $trace-exit = 'done';
+    LEAVE {
+        $span.finish(exit => $trace-exit,
+            has_blit => $!blit-plane.defined.Bool,
+            loaded => $!loaded) with $span;
+    }
+    $trace-exit = 'no-plane';
     return False without self.plane;
     self!load;
+    $trace-exit = 'not-loaded';
     return False unless $!loaded;
+    $trace-exit = 'start';
 
     self.destroy-blit-plane;
 
@@ -598,6 +829,7 @@ method render-viewport-crop(
             $!last-rows = 0;
             $!last-cols = 0;
             self.clear-dirty;
+            $trace-exit = 'outside';
             return True;
         }
 
@@ -643,7 +875,9 @@ method render-viewport-crop(
         rows => $dest-rows, cols => $blit-cols,
     );
     $!blit-plane = ncplane_create($parent-plane, $opts);
+    $trace-exit = 'create-plane-failed';
     return True without $!blit-plane;
+    $trace-exit = 'blit';
 
     my $vopts = NcvisualOptions.new(
         scaling => $blit-scaling,
@@ -654,6 +888,7 @@ method render-viewport-crop(
     my $result = ncvisual_blit($nc, $!visual, $vopts);
 
     if !$result.defined && $blitter == NCBLIT_PIXEL {
+        $trace-exit = 'blit-fallback-default';
         $blitter = ncvisual_media_defblitter($nc, $blit-scaling);
         $vopts = NcvisualOptions.new(
             scaling => $blit-scaling,
@@ -665,6 +900,7 @@ method render-viewport-crop(
     }
 
     if !$result.defined {
+        $trace-exit = 'blit-fallback-1x1';
         $vopts = NcvisualOptions.new(
             scaling => $blit-scaling,
             blitter => NCBLIT_1x1,
@@ -677,6 +913,7 @@ method render-viewport-crop(
     $!last-rows = 0;
     $!last-cols = 0;
     self.clear-dirty;
+    $trace-exit = 'done';
     True;
 }
 
@@ -701,6 +938,23 @@ method !is-occluded-by-modal(--> Bool) {
     contained in every ancestor) — so we know we can emit the entire
     image without bleeding past anything. )
 method !emit-blit(--> Nil) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('image.emit-blit', cat => 'render',
+            args => %(source_id => ($!source-id // ''),
+                      rows => self.rows,
+                      cols => self.cols))
+        !! Nil;
+    my Str $trace-path = 'pixel';
+    my Bool $trace-ok = False;
+    my UInt $trace-img-rows = 0;
+    my UInt $trace-img-cols = 0;
+    LEAVE {
+        $span.finish(ok => $trace-ok,
+            path => $trace-path,
+            img_rows => $trace-img-rows,
+            img_cols => $trace-img-cols,
+            has_blit => $!blit-plane.defined.Bool) with $span;
+    }
     my $nc = self!notcurses-handle;
 
     my $pixel-impl = notcurses_check_pixel_support($nc);
@@ -719,6 +973,8 @@ method !emit-blit(--> Nil) {
     # keeps the cell footprint bounded.
     my UInt $img-rows = ($geom.rcelly min self.rows) max 1;
     my UInt $img-cols = ($geom.rcellx min self.cols) max 1;
+    $trace-img-rows = $img-rows;
+    $trace-img-cols = $img-cols;
 
     # Sprixel pixel-rounding cap. Even when the blit-plane is bounded in
     # CELLS to our own plane, the actual pixel emit on the wire can
@@ -772,6 +1028,7 @@ method !emit-blit(--> Nil) {
     my $result = ncvisual_blit($nc, $!visual, $vopts);
 
     if !$result.defined && $blitter == NCBLIT_PIXEL {
+        $trace-path = 'default-blitter';
         $blitter = ncvisual_media_defblitter($nc, NCSCALE_SCALE);
         $vopts = NcvisualOptions.new(scaling => NCSCALE_SCALE, :$blitter);
         $vopts.set-plane($!blit-plane);
@@ -779,10 +1036,12 @@ method !emit-blit(--> Nil) {
     }
 
     if !$result.defined {
+        $trace-path = '1x1';
         $vopts = NcvisualOptions.new(scaling => NCSCALE_SCALE, blitter => NCBLIT_1x1);
         $vopts.set-plane($!blit-plane);
-        ncvisual_blit($nc, $!visual, $vopts);
+        $result = ncvisual_blit($nc, $!visual, $vopts);
     }
+    $trace-ok = $result.defined.Bool;
 }
 
 method !notcurses-handle(--> NotcursesHandle) {

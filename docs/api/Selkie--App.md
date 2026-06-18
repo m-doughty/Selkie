@@ -46,7 +46,7 @@ Your app code:
 
   * Starts the loop with `run`
 
-The loop wakes on a 16ms input timeout (up to 60 Hz). Each wake it polls for input, dispatches events (to the focused widget, then up the parent chain, then to global keybinds), runs registered frame callbacks, ticks the store, processes any queued focus cycling, ticks the toast, and renders dirty widgets. Idle work is minimized: when nothing changed, the store's subscription walk and the composite render to the terminal are both skipped.
+The loop runs at the hot rate (default 60 Hz, see `hot-hz`) while the user is interacting, then steps down through an idle ladder — 30 Hz, 12 Hz, and finally 4 Hz after two minutes — so a passive TUI costs near-zero battery. Background store traffic (streaming repaints, worker progress events) keeps the loop ticking at up to 30 Hz, but only **user** activity (input, resize) drives it back to the hot rate. Each wake it polls for input, dispatches events (to the focused widget, then up the parent chain, then to global keybinds), runs registered frame callbacks, ticks the store, processes any queued focus cycling, ticks the toast, and renders dirty widgets. Idle work is minimized: when nothing changed, the store's subscription walk and the composite render to the terminal are both skipped.
 
 `run` only returns when `quit` is called or an unhandled exception reaches the top of the loop. In either case the terminal is restored before the program exits.
 
@@ -232,11 +232,11 @@ Taps for asynchronously-recoverable fatal signals (SIGABRT, SIGTERM, SIGHUP, SIG
 
 ### has Num $.hot-hz
 
-Hot-rate frame budget in Hz. The main loop caps itself at this rate while anything is happening; the idle ladder then steps down (to 30 / 12 / 4 Hz) after periods of inactivity. Defaults to 60 Hz — enough for smooth typing and scrolling without burning battery on passive sits. Apps doing terminal video playback, high-refresh animations, or live plot rendering can bump this higher — notcurses itself supports video, so 120 Hz+ is a legitimate use case for that flavour of app. This is a CEILING, not a floor: the loop sleeps at least `1 / $hot-hz` seconds between frames, but may sleep longer when the idle ladder has ramped down.
+Hot-rate frame budget in Hz. The main loop caps itself at this rate while the **user** is interacting (input, resize); the idle ladder then steps down (to 30 / 12 / 4 Hz) after periods of inactivity. Background store traffic — streaming repaints, worker progress dispatches — holds the loop at no more than 30 Hz on its own; only user activity drives the full hot rate (see `pick-frame-budget`). Defaults to 60 Hz — enough for smooth typing and scrolling without burning battery on passive sits. Apps doing terminal video playback, high-refresh animations, or live plot rendering can bump this higher — notcurses itself supports video, so 120 Hz+ is a legitimate use case for that flavour of app. This is a CEILING, not a floor: the loop sleeps at least `1 / $hot-hz` seconds between frames, but may sleep longer when the idle ladder has ramped down.
 
 ### has Num $.sprixel-refresh-idle-threshold
 
-Seconds of input-idle before the next input event triggers a forced re-emit of every [Selkie::Widget::Image](Selkie--Widget--Image.md)'s sprixel. Defends against terminals that drop or fail to redraw inline graphics on tab / window-focus changes — Kitty's per-tab compositor is the canonical example: switching to another Kitty tab and back typically restores the cell buffer but **not** the direct-placement graphics that notcurses emitted there, so any Image whose owning widget hasn't dirtied since the switch stays visually blank even though Selkie's blit-plane cache thinks it's still live. The fix surface is the next input event after the user comes back: the run loop compares `now - last-activity` against this threshold and, when it crosses, calls `force-refresh-sprixels` before dispatching the input. That's the cheapest available signal — terminal focus events (CSI 1004) aren't surfaced through notcurses's input parser, and we can't read raw stdin in parallel without fighting notcurses for it. Defaults: `5e0` on Kitty (detected via `KITTY_WINDOW_ID` or `TERM` starting with `xterm-kitty`); `0e0` (disabled) elsewhere. Set to `0e0` explicitly to opt out even on Kitty, or to a higher value to reduce the frequency of refreshes during normal pauses. The cost of a triggered refresh is roughly `O(images-in-tree)` destroy-blit-plane calls plus the same number of fresh blits on the next render — sub-millisecond per Image on terminals where the image data is cached terminal-side (Kitty by image ID), a few ms per Image elsewhere. The tree walk itself is free on apps without Images.
+Seconds of input-idle before the next input event triggers a forced re-emit of every [Selkie::Widget::Image](Selkie--Widget--Image.md)'s sprixel. Defends against terminals that drop or fail to redraw inline graphics on tab / window-focus changes — Kitty's per-tab compositor is the canonical example: switching to another Kitty tab and back typically restores the cell buffer but **not** the direct-placement graphics that notcurses emitted there, so any Image whose owning widget hasn't dirtied since the switch stays visually blank even though Selkie's blit-plane cache thinks it's still live. The fix surface is the next input event after the user comes back: the run loop compares `now - last-user-activity` against this threshold and, when it crosses, calls `force-refresh-sprixels` before dispatching the input. User idle specifically — background store traffic (a streaming response, image-gen progress) doesn't reset the clock, so a tab switch during a long-running job still triggers the refresh. That's the cheapest available signal — terminal focus events (CSI 1004) aren't surfaced through notcurses's input parser, and we can't read raw stdin in parallel without fighting notcurses for it. Defaults: `5e0` on Kitty (detected via `KITTY_WINDOW_ID` or `TERM` starting with `xterm-kitty`); `0e0` (disabled) elsewhere. Set to `0e0` explicitly to opt out even on Kitty, or to a higher value to reduce the frequency of refreshes during normal pauses. The cost of a triggered refresh is roughly `O(images-in-tree)` destroy-blit-plane calls plus the same number of fresh blits on the next render — sub-millisecond per Image on terminals where the image data is cached terminal-side (Kitty by image ID), a few ms per Image elsewhere. The tree walk itself is free on apps without Images.
 
 ### has Str $.error-log
 
@@ -466,7 +466,8 @@ Register a global keybind. The spec is a string matching [Selkie::Event](Selkie-
 
 ```raku
 method on-frame(
-    &callback
+    &callback,
+    Str :$name = ""
 ) returns Mu
 ```
 
@@ -535,13 +536,25 @@ method quit() returns Mu
 
 Signal the event loop to exit. `run` returns after the current frame completes; the terminal is restored by `shutdown`.
 
+### sub pick-frame-budget
+
+```raku
+sub pick-frame-budget(
+    Num:D $hot-budget,
+    Num:D $user-idle-for,
+    Num:D $store-idle-for
+) returns Num:D
+```
+
+Pick the frame budget (seconds the loop may spend on this iteration, i.e. 1/Hz) from how long each activity source has been idle. `$user-idle-for` counts seconds since the last input event, resize, or toast visibility change; `$store-idle-for` counts seconds since the last store event or write. User activity drives the full ladder back to the hot rate. Store activity alone is floored at `IDLE-HALF` (30 Hz) — background dispatch traffic keeps the loop responsive enough to drain the queue promptly without pinning it at 60 Hz for the duration of a long-running worker. Whichever source wants the faster rate wins, and the result is clamped to never exceed the configured hot rate. A package sub (not a closure in `run`) so the tier math is unit testable without standing up notcurses.
+
 ### method run
 
 ```raku
 method run() returns Mu
 ```
 
-Start the event loop. Blocks until `quit` is called or an unhandled exception bubbles up. The loop wakes on a 16ms input timeout (up to 60 Hz) and handles: input polling, event dispatch, frame callbacks, store tick, focus action processing, toast tick, and rendering. Idle work is minimized on each dimension: resize polling is throttled to ~12 Hz, the store tick only walks subscriptions when events were processed, and the renderer only composites to the terminal when a widget actually rendered (or the toast just auto-dismissed). A static screen produces near-zero CPU. The loop body is wrapped in a `CATCH` block: any thrown exception triggers an orderly shutdown, prints a backtrace to STDERR, and exits the process with status 1.
+Start the event loop. Blocks until `quit` is called or an unhandled exception bubbles up. Each iteration handles: input polling, event dispatch, frame callbacks, store tick, focus action processing, toast tick, and rendering. The tick rate follows the idle ladder (see `pick-frame-budget`): the hot rate while the user interacts, stepping down to 4 Hz at deep idle; store-only activity holds it at no more than 30 Hz. Idle work is minimized on each dimension: resize polling is throttled to ~12 Hz, the store tick only walks subscriptions when events were processed, and the renderer only composites to the terminal when a widget actually rendered (or the toast just auto-dismissed). A static screen produces near-zero CPU. The loop body is wrapped in a `CATCH` block: any thrown exception triggers an orderly shutdown, prints a backtrace to STDERR, and exits the process with status 1.
 
 ### method is-paste-char
 
@@ -630,7 +643,7 @@ Check whether the terminal has been resized and, if so, propagate new dimensions
 method maybe-check-terminal-resize() returns Bool
 ```
 
-Flag-gated wrapper around `!check-terminal-resize`. Called from the main loop every frame; runs the underlying check only when our SIGWINCH tap has marked `$!resize-pending`. The CAS clears the flag atomically before the check runs, so if a second SIGWINCH fires mid-check the flag will be set again and re-trigger on the next loop iteration. Returns True when a dim change was actually detected and the UI re-flowed; False otherwise. Used by the idle ladder to treat a resize as activity.
+Flag-gated wrapper around `!check-terminal-resize`. Called from the main loop every frame; runs the underlying check only when our SIGWINCH tap has marked `$!resize-pending`. The CAS clears the flag atomically before the check runs, so if a second SIGWINCH fires mid-check the flag will be set again and re-trigger on the next loop iteration. Returns True when a dim change was actually detected and the UI re-flowed; False otherwise. Used by the idle ladder to treat a resize as user activity (snaps back to hot).
 
 ### method render-frame
 

@@ -65,6 +65,7 @@ use Selkie::Widget::FocusableByDefault;
 use Selkie::Widget::Border;
 use Selkie::Event;
 use Selkie::Sizing;
+use Selkie::Trace;
 
 unit class Selkie::Widget::ViewportedCardList does Selkie::Widget does Selkie::Widget::FocusableByDefault;
 
@@ -78,6 +79,22 @@ unit class Selkie::Widget::ViewportedCardList does Selkie::Widget does Selkie::W
     process — re-trying would just re-throw and be slower than the
     fallback. )
 my Bool $shim-available = True;
+my Bool $shim-warning-emitted = False;
+
+sub warn-copy-shim-unavailable(Str:D $reason --> Nil) {
+    return if $shim-warning-emitted;
+    $shim-warning-emitted = True;
+    my $line = "WARNING: notcurses_native_copy_cells unavailable ($reason); "
+        ~ "Selkie::Widget::ViewportedCardList is using the per-cell Raku "
+        ~ "merge fallback, which is correct but much slower. Rebuild or "
+        ~ "reinstall Notcurses::Native with the native shim available.";
+    my $path = %*ENV<SELKIE_WARN_LOG> // %*ENV<SELKIE_DIAGNOSTIC_LOG>;
+    if $path.defined && $path.Str.trim.chars {
+        try spurt $path.Str, "$line\n", :append;
+    } else {
+        try $*ERR.say($line);
+    }
+}
 
 #|( Test/benchmark hook to inspect or override the shim latch.
     Pass no argument to read; pass True/False to force the path
@@ -92,6 +109,8 @@ sub viewported-cardlist-shim-available(Bool $val?) is export {
 }
 
 has @!items;
+has @!height-prefix;
+has %!visible-indices;
 has Int $!selected = 0;
 has UInt $!scroll-offset = 0;
 has UInt $!content-height = 0;
@@ -189,6 +208,7 @@ method scroll-offset(--> UInt) { $!scroll-offset }
 method content-height(--> UInt) { $!content-height }
 method viewport-height(--> UInt) { self.rows }
 method at-end(--> Bool) { $!scroll-offset >= self!max-offset }
+method visible-index-count(--> Int) { %!visible-indices.elems }
 
 #|( Read-only view of the persistent tail-follow latch. True when
     C<follow-bottom> is enabled and the user is at (or has been
@@ -213,26 +233,87 @@ method children(--> List) {
 }
 
 method add-item($widget, :$root!, :$height!, :$border, UInt :$min-display-height = 1) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.add-item', cat => 'ui',
+            args => %(count => @!items.elems, height => $height))
+        !! Nil;
     $border.focus-from-store = False if $border;
     $root.parent   = self if $root.defined   && !$root.parent.defined;
     $border.parent = self if $border.defined && !$border.parent.defined;
     $root.set-store(self.store) if self.store && $root.can('set-store');
-    @!items.push({ :$widget, :$root, :$height, :$border, :$min-display-height });
-    self!update-content-height;
+    my UInt $h = ($height max 0).UInt;
+    @!items.push({ :$widget, :$root, height => $h, :$border, :$min-display-height });
+    $!content-height += $h;
+    @!height-prefix.push($!content-height);
     $!layout-dirty = True;       # new card → backing-plane grows + new region
     self.mark-dirty;
+    $span.finish(count => @!items.elems,
+        content_height => $!content-height) with $span;
 }
 
 method clear-items() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.clear-items', cat => 'ui',
+            args => %(count => @!items.elems,
+                      content_height => $!content-height))
+        !! Nil;
     for @!items -> %item {
         %item<root>.destroy if %item<root>.plane;
     }
     @!items = ();
+    @!height-prefix = ();
+    %!visible-indices = ();
     $!selected = 0;
     $!scroll-offset = 0;
     $!content-height = 0;
     $!layout-dirty = True;       # everything is gone; force full redraw
     self.mark-dirty;
+    $span.finish(ok => True) with $span;
+}
+
+method remove-index(Int:D $idx --> Bool) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.remove-index', cat => 'ui',
+            args => %(index => $idx,
+                      count => @!items.elems,
+                      content_height => $!content-height))
+        !! Nil;
+    my Bool $trace-ok = False;
+    LEAVE {
+        $span.finish(ok => $trace-ok,
+            count => @!items.elems,
+            content_height => $!content-height,
+            selected => $!selected,
+            scroll_offset => $!scroll-offset) with $span;
+    }
+    return False unless $idx >= 0 && $idx < @!items.elems;
+
+    my %item = @!items[$idx];
+    %item<root>.destroy if %item<root>.defined && %item<root>.plane;
+
+    my UInt $old-height = (%item<height> // 0).UInt;
+    @!items.splice($idx, 1);
+    @!height-prefix.splice($idx, 1);
+    $!content-height = $!content-height >= $old-height
+        ?? $!content-height - $old-height
+        !! 0;
+    for $idx .. @!height-prefix.end -> $i {
+        @!height-prefix[$i] = ((@!height-prefix[$i].Int - $old-height.Int) max 0).UInt;
+    }
+
+    %!visible-indices = ();
+    if @!items {
+        $!selected = $!selected min @!items.end;
+        $!scroll-offset = $!scroll-offset min self!max-offset;
+    } else {
+        $!selected = 0;
+        $!scroll-offset = 0;
+        $!follow-active = True;
+    }
+    $!layout-dirty = True;
+    self.mark-dirty;
+    $trace-ok = True;
+    True;
 }
 
 #|( Update the cached row height of the card at C<$idx> and clamp
@@ -254,14 +335,36 @@ method clear-items() {
     re-render in that case used to trigger a full ViewportedCardList
     re-merge per token. )
 method set-item-height(Int $idx, Int $height) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.set-item-height', cat => 'ui',
+            args => %(index => $idx,
+                      height => $height,
+                      count => @!items.elems))
+        !! Nil;
+    my Bool $trace-changed = False;
+    my Int $trace-delta = 0;
+    LEAVE {
+        $span.finish(changed => $trace-changed,
+            delta => $trace-delta,
+            content_height => $!content-height,
+            scroll_offset => $!scroll-offset) with $span;
+    }
     return unless $idx >= 0 && $idx < @!items.elems;
-    return if @!items[$idx]<height> == $height;
-    @!items[$idx]<height> = $height;
-    self!update-content-height;
+    my UInt $new-height = ($height max 0).UInt;
+    my UInt $old-height = @!items[$idx]<height>.UInt;
+    return if $old-height == $new-height;
+    @!items[$idx]<height> = $new-height;
+    my Int $delta = $new-height.Int - $old-height.Int;
+    $trace-delta = $delta;
+    $!content-height = ($!content-height.Int + $delta).UInt;
+    for $idx .. @!height-prefix.end -> $i {
+        @!height-prefix[$i] = (@!height-prefix[$i].Int + $delta).UInt;
+    }
     my UInt $max = self!max-offset;
     $!scroll-offset = $!scroll-offset min $max;
     $!layout-dirty = True;       # card positions below this one shift
     self.mark-dirty;
+    $trace-changed = True;
 }
 
 method select-index(Int $idx) {
@@ -299,7 +402,19 @@ method scroll-down() { self!select-next }
     C<add-item>) intentionally do not route through here; they
     clamp directly without disturbing the latch. )
 method scroll-to(UInt $row) {
-    self!update-content-height;
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.scroll-to', cat => 'ui',
+            args => %(requested => $row,
+                      current => $!scroll-offset,
+                      content_height => $!content-height,
+                      rows => self.rows))
+        !! Nil;
+    my Bool $trace-changed = False;
+    LEAVE {
+        $span.finish(changed => $trace-changed,
+            scroll_offset => $!scroll-offset,
+            follow_active => $!follow-active) with $span;
+    }
     my UInt $max = self!max-offset;
     my UInt $new = $row min $max;
     $!follow-active = $new >= $max;
@@ -307,6 +422,7 @@ method scroll-to(UInt $row) {
     $!scroll-offset = $new;
     $!layout-dirty = True;       # card positions in self.plane shift
     self.mark-dirty;
+    $trace-changed = True;
 }
 
 method scroll-by(Int $delta) {
@@ -370,14 +486,36 @@ method destroy() {
     layout/content split above is what saves work in the common
     streaming + progress cases. )
 method render() {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.render', cat => 'render',
+            args => %(count => @!items.elems,
+                      rows => self.rows,
+                      cols => self.cols,
+                      content_height => $!content-height,
+                      scroll_offset => $!scroll-offset,
+                      layout_dirty => $!layout-dirty))
+        !! Nil;
+    my Str $trace-exit = 'done';
+    my Int $trace-visible = 0;
+    my Int $trace-rendered = 0;
+    my Int $trace-merged = 0;
+    LEAVE {
+        $span.finish(exit => $trace-exit,
+            visible => $trace-visible,
+            rendered => $trace-rendered,
+            merged => $trace-merged,
+            layout_dirty => $!layout-dirty,
+            scroll_offset => $!scroll-offset,
+            follow_active => $!follow-active) with $span;
+    }
     return without self.plane;
-    self!update-content-height;
 
     my UInt $vh = self.rows;
     my UInt $vw = self.cols;
     my UInt $content-w = self!content-width;
 
     if !@!items || $vh == 0 || $vw == 0 || $content-w == 0 {
+        $trace-exit = 'empty';
         ncplane_erase(self.plane);
         $!layout-dirty = False;
         return self.clear-dirty;
@@ -406,8 +544,13 @@ method render() {
 
     my Bool $show-bar = $!show-scrollbar && $!content-height > $vh;
     my @visible;
-    my UInt $cum-y = 0;
-    for ^@!items.elems -> $i {
+    my %new-visible;
+    my Int $start-idx = self!card-index-at-content-row($!scroll-offset);
+    $start-idx = 0 if $start-idx < 0;
+    my UInt $cum-y = self!item-top($start-idx);
+    my UInt $visible-bottom = $!scroll-offset + $vh;
+    for $start-idx ..^ @!items.elems -> $i {
+        last if $cum-y >= $visible-bottom;
         my %item = @!items[$i];
         my UInt $h = %item<height>.UInt;
         my UInt $end = $cum-y + $h;
@@ -418,6 +561,7 @@ method render() {
             $cum-y = $end;
             next;
         }
+        %new-visible{$i} = True;
 
         my $border = %item<border>;
         if $border {
@@ -432,6 +576,9 @@ method render() {
                 top    => $cum-y < $!scroll-offset,
                 bottom => $end > $!scroll-offset + $vh,
             );
+        }
+        if $widget.can('prepare-visible') {
+            $widget.prepare-visible;
         }
 
         my $root = %item<root>;
@@ -455,6 +602,7 @@ method render() {
         if $!layout-dirty || $card-was-dirty {
             $root.mark-dirty;
             $root.render;
+            $trace-rendered++;
         }
 
         # Compute the destination slice in self.plane for the
@@ -475,11 +623,22 @@ method render() {
         );
         $cum-y = $end;
     }
+    $trace-visible = @visible.elems;
+
+    for %!visible-indices.keys -> $key {
+        my Int $i = $key.Int;
+        next if %new-visible{$i};
+        next unless $i >= 0 && $i < @!items.elems;
+        my $root = @!items[$i]<root>;
+        $root.park if $root.defined && $root.plane;
+    }
+    %!visible-indices = %new-visible;
 
     if $!layout-dirty {
         ncplane_erase(self.plane);
         for @visible -> %v {
             self!merge-subtree(%v<root>);
+            $trace-merged++;
         }
     } else {
         for @visible -> %v {
@@ -494,6 +653,7 @@ method render() {
                                  %v<card-vh>.Int, $content-w.Int)
                 if %v<card-vh> > 0;
             self!merge-subtree(%v<root>);
+            $trace-merged++;
         }
     }
 
@@ -559,7 +719,11 @@ method !select-prev() {
 
 method !update-content-height() {
     $!content-height = 0;
-    $!content-height += .<height>.UInt for @!items;
+    @!height-prefix = ();
+    for @!items -> %item {
+        $!content-height += %item<height>.UInt;
+        @!height-prefix.push($!content-height);
+    }
 }
 
 method !max-offset(--> UInt) {
@@ -608,19 +772,29 @@ method !select-nearest-visible-if-needed() {
 }
 
 method !item-bounds(Int $idx --> List) {
-    my UInt $top = 0;
-    for ^$idx -> $i { $top += @!items[$i]<height>.UInt }
-    ($top, $top + @!items[$idx]<height>.UInt);
+    return (0, 0) unless $idx >= 0 && $idx < @!items.elems;
+    my UInt $top = self!item-top($idx);
+    ($top, @!height-prefix[$idx].UInt);
 }
 
 method !card-index-at-content-row(UInt $row --> Int) {
-    my UInt $cum = 0;
-    for ^@!items.elems -> $i {
-        my UInt $end = $cum + @!items[$i]<height>.UInt;
-        return $i if $row < $end;
-        $cum = $end;
+    return -1 unless @!height-prefix;
+    my Int $lo = 0;
+    my Int $hi = @!height-prefix.end;
+    while $lo <= $hi {
+        my Int $mid = (($lo + $hi) div 2).Int;
+        if $row < @!height-prefix[$mid] {
+            $hi = $mid - 1;
+        } else {
+            $lo = $mid + 1;
+        }
     }
-    @!items.elems ?? @!items.end !! -1;
+    $lo < @!height-prefix.elems ?? $lo !! @!items.end;
+}
+
+method !item-top(Int $idx --> UInt) {
+    return 0 if $idx <= 0;
+    @!height-prefix[$idx - 1].UInt;
 }
 
 method !merge-subtree($widget) {
@@ -716,6 +890,16 @@ method !copy-cells(
     UInt :$rows!,
     UInt :$cols!,
 ) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.copy-cells', cat => 'render',
+            args => %(rows => $rows,
+                      cols => $cols,
+                      cells => ($rows * $cols),
+                      shim_available => $shim-available))
+        !! Nil;
+    my Str $trace-path = $shim-available ?? 'native' !! 'raku';
+    my Bool $trace-ok = False;
+    LEAVE { $span.finish(ok => $trace-ok, path => $trace-path) with $span; }
     if $shim-available {
         my $rc = try notcurses_native_copy_cells(
             $src, self.plane,
@@ -723,26 +907,25 @@ method !copy-cells(
             $dst-y, $dst-x,
             $rows, $cols,
         );
-        return if $rc.defined;
+        if $rc.defined {
+            $trace-ok = True;
+            return;
+        }
         # Shim binding failed — most likely the lib wasn't compiled
         # at install time and isn't in the prebuilt either. Flip the
         # latch so subsequent calls skip straight to the Raku path,
         # and report once so the user knows perf is degraded.
         $shim-available = False;
-        note "⚠️  notcurses_native_copy_cells unavailable ({ $!.message // 'unknown' }); "
-           ~ "Selkie::Widget::ViewportedCardList falling back to "
-           ~ "per-cell Raku merge (correct, but ~5000× more "
-           ~ "NativeCall trips per render). Install / reinstall "
-           ~ "Notcurses::Native with a C toolchain available, or "
-           ~ "wait for a prebuilt release that ships the shim, to "
-           ~ "get the fast path back.";
+        warn-copy-shim-unavailable($!.message // 'unknown');
     }
+    $trace-path = 'raku';
     self!copy-cells-raku(
         $src,
         :$src-y, :$src-x,
         :$dst-y, :$dst-x,
         :$rows, :$cols,
     );
+    $trace-ok = True;
 }
 
 #|( Per-cell Raku fallback for !copy-cells. Used only when the
@@ -762,6 +945,14 @@ method !copy-cells-raku(
     UInt :$rows!,
     UInt :$cols!,
 ) {
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('vcl.copy-cells-raku', cat => 'render',
+            args => %(rows => $rows,
+                      cols => $cols,
+                      cells => ($rows * $cols)))
+        !! Nil;
+    my Int $trace-written = 0;
+    LEAVE { $span.finish(written => $trace-written) with $span; }
     my $cell = Nccell.new;
     my $base = Nccell.new;
     ncplane_base($src, $base);
@@ -798,6 +989,7 @@ method !copy-cells-raku(
                 $dst-x + $col.Int,
                 $write-egc,
             );
+            $trace-written++;
         }
     }
 }

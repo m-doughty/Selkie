@@ -2,6 +2,88 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.9.0  2026-06-18T12:11:18+01:00
+    - Selkie::Widget::ViewportedCardList: visible rows now get a
+      `prepare-visible` callback on their item widget, when present,
+      before the card root is rendered. This gives heavyweight widgets
+      a framework-level hook to lazily request or materialise resources
+      only after the list has determined that the card intersects the
+      viewport, while still allowing the prepared content to render in
+      the same frame if it is ready.
+    - perf: ViewportedCardList now maintains prefix-summed item
+      heights and binary-searches the first visible row instead of
+      walking from item zero on every render. Offscreen items that
+      leave the viewport are parked, and a new `visible-index-count`
+      accessor exposes the current visible set size for tests and
+      diagnostics.
+    - fix: Selkie::Store's event queue is now lock-protected. dispatch()
+      is called from worker threads (the async fx fires on-success /
+      on-failure from its worker; apps push progress events from their
+      own `start {}` pipelines), and the drain's copy-then-clear could
+      wipe a push that landed between the two steps — events were
+      silently lost under load. dispatch() now pushes under a Lock and
+      !process-queue swaps the queue out under the same lock; the lock
+      is never held while handlers run, so re-dispatch (the dispatch
+      fx, __effect-error) cannot deadlock. dispatch() is now documented
+      as the one store method that is safe from any thread. New test:
+      t/79-store-dispatch-thread-safety.
+    - battery: the idle ladder now tracks USER activity (input, resize,
+      toast visibility) and STORE activity (events / writes processed
+      by tick) on separate clocks. Store-only activity is floored at
+      30 Hz instead of resetting the loop to the hot rate — a
+      background worker dispatching progress every couple of seconds
+      (asset generation, network status refreshes) used to pin the
+      loop at 60 Hz for its whole lifetime. User input still snaps
+      straight back to hot. The tier math moved from a closure inside
+      run() to the package sub Selkie::App::pick-frame-budget so it's
+      unit testable; new test t/80-idle-ladder-budget.
+    - battery: the idle-remainder sleep is now chunked at 100 ms
+      (SLEEP-CHUNK-MAX) instead of one 16 ms frame. The 16 ms chunking
+      kept the thread waking ~60 times/s even at the 4 Hz deep-idle
+      tier — the ladder reduced work per wake but not the OS wakeup
+      count, which is what power accounting actually punishes. Deep
+      idle now wakes ~12 times/s. Trade-off: the first SIGWINCH after
+      deep idle is noticed within 100 ms instead of 16 ms (one-time;
+      processing it is user activity, which snaps the ladder back to
+      hot). Keystroke latency is unchanged — input is only read at
+      the top of the loop, after the full budget, regardless of how
+      the sleep is sliced.
+    - perf: removed the temporary SELKIE_PERF_LOG loop instrumentation
+      (a %*ENV lookup plus timer reads every iteration at 60 Hz). It
+      existed to root-cause long-running background-work UI lag, which
+      has been found and fixed.
+    - fix: the Kitty tab-switch sprixel refresh threshold is now
+      measured against user idle specifically. It was measured against
+      combined activity, so background store traffic (a streaming
+      response, worker progress) suppressed the refresh — switching
+      Kitty tabs away and back during a long-running job left Images
+      blank until the worker went quiet.
+    - perf: Selkie::Widget::Image.set-rgba now retains the caller's Buf
+      by reference instead of copying it into a CArray with an
+      element-wise Raku loop (e.g. ~640K iterations for a 400×400 image,
+      ~4.2M for 1024×1024 — once per call). !load hands the Buf's storage
+      straight to ncvisual_from_rgba via nativecast(Pointer, $buf) —
+      notcurses copies internally, so the buffer only has to stay
+      reachable. New contract: the passed Buf must be treated as
+      immutable (it's retained, not copied); sharing one buffer across
+      many Image widgets is now cheap and safe. Removes the per-widget
+      copy cost when re-rendering many Images.
+    - Selkie::Widget::Image: new in-memory RGBA ingress alongside the
+      existing file path. `set-rgba(Buf, :width!, :height!, :id)` blits
+      decoded pixels straight from memory via `ncvisual_from_rgba`
+      (rows = height, rowstride = width × 4, cols = width) — for images
+      you already have as pixels (decoded yourself, generated, or held in
+      memory) and don't want to round-trip through a file. The caller
+      produces the RGBA buffer and hands it over; Image retains it for the
+      clip-only reload-before-rescale path. Everything downstream of
+      `$!visual` is shared with the file path.
+    - Image render cache now keys on a small `source-id` string (the
+      path, the caller's `:id`, or a gen token) instead of the file
+      path, so a re-render NEVER compares two multi-MB pixel buffers
+      (`$!last-file` → `$!last-source-id`). New `source-id` accessor.
+    - Tests: t/76-image-rgba-source (headless state machine), t/77-image-
+      rgba-blit (non-square blit pins the ncvisual_from_rgba parameters).
+
 0.8.0  2026-05-20T18:53:56+01:00
     - BREAKING: `Selkie::Store.subscribe`, `subscribe-path-callback`,
       `subscribe-computed`, and `subscribe-with-callback` now default
