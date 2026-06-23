@@ -4,10 +4,12 @@ use lib 'lib';
 use Notcurses::Native::Types;
 
 use Selkie::App;
+use Selkie::App::Internal::Dispatch;
 use Selkie::Widget;
 use Selkie::Container;
 use Selkie::Widget::Button;
 use Selkie::Widget::Modal;
+use Selkie::Widget::TextInput;
 use Selkie::Event;
 use Selkie::Test::Keys;
 
@@ -31,7 +33,7 @@ sub place(Selkie::Widget $w, :$abs-y!, :$abs-x!, :$rows!, :$cols!) {
     $w.set-viewport(:$abs-y, :$abs-x, :$rows, :$cols);
 }
 
-plan 13;
+plan 15;
 
 subtest "mouse-event-button extracts the 1-indexed button" => {
     plan 6;
@@ -246,6 +248,76 @@ subtest "widget-at-in routes through overlay claims" => {
     # the root — no descendant covers row 4.
     is Selkie::App.widget-at-in($root, 4, 2), $root,
         'click below the overlay extent falls back to containment walk';
+};
+
+subtest "internal mouse dispatch uses hit-test helper directly" => {
+    plan 2;
+    my class DispatchHarness does Selkie::App::Internal::Dispatch {
+        has $.root is rw;
+        has $.focused is rw;
+
+        method !active-modal() { Nil }
+        method focus($widget --> Nil) { $!focused = $widget }
+        method widget-attached($widget, $root --> Bool) { True }
+        method close-modal(--> Nil) { }
+        method !check-terminal-resize(--> Nil) { }
+        method dispatch-event-for-test(Selkie::Event $ev --> Nil) {
+            self!dispatch-event($ev);
+        }
+    }
+
+    my class HitWidget does Selkie::Widget {
+        has Int $.hits is rw = 0;
+        method render() { self.clear-dirty }
+        method handle-event(Selkie::Event $ev --> Bool) {
+            $!hits++ if $ev.event-type ~~ MouseEvent;
+            True;
+        }
+    }
+
+    my $root = TestContainer.new;
+    my $hit = HitWidget.new;
+    $root.add($hit);
+    place($root, abs-y => 0, abs-x => 0, rows => 3, cols => 10);
+    place($hit, abs-y => 0, abs-x => 0, rows => 1, cols => 6);
+
+    my $h = DispatchHarness.new(root => $root);
+    lives-ok {
+        $h.dispatch-event-for-test(mouse-event(
+            id => NCKEY_BUTTON1,
+            input-type => NCTYPE_PRESS,
+            y => 0,
+            x => 1,
+        ));
+    }, 'mouse dispatch survives hit-test through internal helper';
+    is $hit.hits, 1, 'click delivered to hit widget';
+};
+
+subtest "paste focus helper returns Bool, not method list" => {
+    plan 5;
+    my class PasteHarness does Selkie::App::Internal::Dispatch {
+        has $.focused is rw;
+        method focused-can-insert-text-for-test(--> Bool) {
+            self!focused-can-insert-text;
+        }
+        method flush-paste-for-test(Str:D $text --> Nil) {
+            self!flush-paste-batch($text);
+        }
+    }
+
+    my $input = Selkie::Widget::TextInput.new;
+    my $h = PasteHarness.new(focused => $input);
+    my Bool $can = False;
+    lives-ok { $can = $h.focused-can-insert-text-for-test },
+        'insert-text capability check returns without typecheck crash';
+    ok $can, 'focused TextInput can receive paste batches';
+    lives-ok { $h.flush-paste-for-test('secret') },
+        'paste batch flush inserts into focused input';
+    is $input.text, 'secret', 'pasted text reaches the input';
+
+    my class PlainFocus { }
+    nok PasteHarness.new(focused => PlainFocus.new).focused-can-insert-text-for-test,
+        'focused object without insert-text returns False';
 };
 
 subtest "documented mouse-dispatch contract for handle-event overrides" => {

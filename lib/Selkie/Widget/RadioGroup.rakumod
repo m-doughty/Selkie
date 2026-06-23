@@ -204,11 +204,11 @@ method render() {
 
         if $is-cursor {
             ncplane_set_fg_rgb(self.plane, $highlight.fg) if $highlight.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $base.bg // 0x1A1A2E);
+            ncplane_set_bg_rgb(self.plane, $base.bg) if $base.bg.defined;
             ncplane_set_styles(self.plane, $highlight.styles);
         } else {
             ncplane_set_fg_rgb(self.plane, $normal.fg) if $normal.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $base.bg // 0x1A1A2E) if $base.bg.defined;
+            ncplane_set_bg_rgb(self.plane, $base.bg) if $base.bg.defined;
             ncplane_set_styles(self.plane, 0);
         }
 

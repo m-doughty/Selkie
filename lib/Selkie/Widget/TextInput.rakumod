@@ -381,8 +381,9 @@ method render() {
             $vis-start = 0 if $vis-start < 0;
             $vis-end   = $w if $vis-end > $w;
             if $vis-end > $vis-start {
-                ncplane_set_fg_rgb(self.plane, $style.bg // 0x1A1A2E);
-                ncplane_set_bg_rgb(self.plane, $style.fg // 0xFFFFFF);
+                my $selection = self.theme.selection;
+                ncplane_set_fg_rgb(self.plane, $selection.fg // $style.bg) if ($selection.fg // $style.bg).defined;
+                ncplane_set_bg_rgb(self.plane, $selection.bg // $style.fg) if ($selection.bg // $style.fg).defined;
                 my $sel-text = $display-buf.substr($!scroll-x + $vis-start, $vis-end - $vis-start);
                 ncplane_putstr_yx(self.plane, 0, $vis-start, $sel-text);
             }
@@ -394,8 +395,9 @@ method render() {
             my UInt $cx = $!cursor - $!scroll-x;
             my $under = $!cursor < $display-buf.chars
                 ?? $display-buf.substr($!cursor, 1) !! ' ';
-            ncplane_set_fg_rgb(self.plane, $style.bg // 0x1A1A2E);
-            ncplane_set_bg_rgb(self.plane, $style.fg // 0xFFFFFF);
+            my $selection = self.theme.selection;
+            ncplane_set_fg_rgb(self.plane, $selection.fg // $style.bg) if ($selection.fg // $style.bg).defined;
+            ncplane_set_bg_rgb(self.plane, $selection.bg // $style.fg) if ($selection.bg // $style.fg).defined;
             ncplane_putstr_yx(self.plane, 0, $cx, $under);
         }
     }

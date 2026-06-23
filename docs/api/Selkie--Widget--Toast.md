@@ -89,7 +89,7 @@ Back-compat alias. Deprecated — prefer handle-resize.
 method show(
     Str:D $message,
     Num :$duration = 2e0,
-    Selkie::Style :$style = Code.new
+    Selkie::Style :$style
 ) returns Mu
 ```
 

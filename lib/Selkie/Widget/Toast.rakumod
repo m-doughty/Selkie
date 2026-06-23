@@ -106,10 +106,10 @@ method resize-screen(UInt $rows, UInt $cols) {
 #| the duration restarts from now. Apps don't usually call this
 #| directly; prefer C<$app.toast(...)> which routes here.
 method show(Str:D $message, Num :$duration = 2e0,
-            Selkie::Style :$style = Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True)) {
+            Selkie::Style :$style) {
     $!message = $message;
     $!duration = $duration;
-    $!style = $style;
+    $!style = $style // self.theme.toast;
     $!show-time = now;
     $!visible = True;
     self.mark-dirty;

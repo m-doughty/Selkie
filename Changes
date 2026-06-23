@@ -2,6 +2,47 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.9.1  2026-06-23T01:38:56+01:00
+    - Refactor Selkie::App into a documented facade backed by internal
+      implementation roles/modules for dispatch, error logging, focus/tree
+      state, hit testing, idle-budget selection, overlay/tree walking, render
+      loop state, screen/modal lifecycle, terminal setup/cleanup, and terminal
+      escape sequences. The new Selkie::App::Internal::* modules are listed in
+      META6.json, and t/82-app-facade.rakutest guards the public App surface.
+    - Re-enable generated API docs during distribution builds, expand the API
+      index categories, add generated docs for the new App internals, and add
+      docs/api-surface-1.0.md as the first API-freeze inventory.
+    - Add defaulted theme slots for focused controls, selections, overlay
+      titles/keys, modal backdrops, toasts, and password-strength bands; migrate
+      production widgets away from hardcoded colors and update
+      Selkie::Widget::PasswordStrength to render from theme slots.
+    - Add Selkie::Store built-in effects db-replace and db-delete for exact
+      subtree replacement/deletion, document db as deep-merge, and ensure
+      unknown effect names hit the unknown-effect guard instead of crashing
+      before it can run.
+    - Improve Kitty/tab sprixel recovery: user-idle, not background store
+      traffic, controls refresh timing, and the render loop can refresh
+      sprixels on idle intervals without waiting for the next keypress.
+    - Fix internal mouse dispatch to call the hit-test helper directly instead
+      of relying on a type-object App facade lookup.
+    - Fix paste batching to coerce `.^can('insert-text')` to a real Bool before
+      returning from the focused-input capability check.
+    - Fix viewport-cropped Images so active-modal occlusion destroys any
+      existing blit and skips loads/blits when the Image is outside the modal
+      tree, preventing card images from painting over fullscreen modal previews.
+    - Gate Selkie::Widget.set-viewport diagnostic output behind
+      SELKIE_DIAGNOSTIC_LOG, SELKIE_WARN_LOG, or SELKIE_DIAGNOSTICS_STDERR=1 so
+      production stderr stays quiet by default.
+    - Fix Selkie::Trace JSON event writing and numeric serialization so
+      non-finite values become null and event commas are emitted atomically with
+      each event write.
+    - Add tools/check-release-hygiene.raku to catch ignored package-root
+      artifacts before release validation.
+    - Remove confirmed private dead code from Store, MultiLineInput, and
+      ViewportedCardList, with updated tests for theme slots, store effects,
+      mouse dispatch, tree/modal helpers, terminal cleanup, sprixel refresh,
+      trace JSON, and the App facade.
+
 0.9.0  2026-06-18T12:11:18+01:00
     - Selkie::Widget::ViewportedCardList: visible rows now get a
       `prepare-visible` callback on their item widget, when present,

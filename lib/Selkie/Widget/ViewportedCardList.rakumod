@@ -717,15 +717,6 @@ method !select-prev() {
     $!select-supplier.emit($!selected);
 }
 
-method !update-content-height() {
-    $!content-height = 0;
-    @!height-prefix = ();
-    for @!items -> %item {
-        $!content-height += %item<height>.UInt;
-        @!height-prefix.push($!content-height);
-    }
-}
-
 method !max-offset(--> UInt) {
     my UInt $vh = self.rows;
     $!content-height > $vh ?? $!content-height - $vh !! 0;

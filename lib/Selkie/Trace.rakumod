@@ -268,8 +268,8 @@ sub record-event(%event) {
 
 sub write-trace-event(%event) {
     return unless $trace-handle.defined;
-    $trace-handle.print(',') unless $trace-first-event;
-    $trace-handle.print(json(%event));
+    my $prefix = $trace-first-event ?? '' !! ',';
+    $trace-handle.print($prefix ~ json(%event));
     $trace-first-event = False;
     $trace-events-written++;
     $trace-handle.flush if $trace-events-written %% 256;
@@ -323,10 +323,8 @@ sub json($value --> Str) {
     given $value {
         when Bool { $value ?? 'true' !! 'false' }
         when Numeric {
-            my $s = $value.Num.Str;
-            $s ~~ /^ '-'? \d+ [ '.' \d+ ]? [ <[eE]> [\+\-]? \d+ ]? $/
-                ?? $s
-                !! 'null';
+            my Num $n = $value.Num;
+            ($n.isNaN || $n == Inf || $n == -Inf) ?? 'null' !! $n.Str;
         }
         when Str { '"' ~ json-escape($value) ~ '"' }
         when Associative {

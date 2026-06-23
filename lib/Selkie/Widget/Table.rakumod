@@ -503,11 +503,11 @@ method !render-row(UInt $screen-row, %row, @widths, Bool :$is-cursor) {
 
         if $is-cursor {
             ncplane_set_fg_rgb(self.plane, $hl.fg) if $hl.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $bg.bg // 0x2A2A3E);
+            ncplane_set_bg_rgb(self.plane, $bg.bg) if $bg.bg.defined;
             ncplane_set_styles(self.plane, $hl.styles);
         } else {
             ncplane_set_fg_rgb(self.plane, $base.fg) if $base.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $bg.bg // 0x1A1A2E);
+            ncplane_set_bg_rgb(self.plane, $bg.bg) if $bg.bg.defined;
             ncplane_set_styles(self.plane, 0);
         }
 

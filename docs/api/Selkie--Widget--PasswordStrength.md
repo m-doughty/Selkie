@@ -36,15 +36,17 @@ Scoring is a simple length-plus-character-class heuristic — long enough for "p
 Levels
 ------
 
-  * **weak** (score < 20) — red
+  * **weak** (score < 20) — `password-weak` theme slot
 
-  * **fair** (score < 40) — orange
+  * **fair** (score < 40) — `password-fair` theme slot
 
-  * **good** (score < 60) — yellow
+  * **good** (score < 60) — `password-good` theme slot
 
-  * **strong** (score < 80) — light green
+  * **strong** (score < 80) — `password-strong` theme slot
 
-  * **very strong** (score >= 80) — green
+  * **very strong** (score >= 80) — `password-very-strong` theme slot
+
+An empty password uses `password-empty`. The unfilled part of the bar uses `text-dim`.
 
 Score formula
 -------------

@@ -101,6 +101,23 @@ Required (UI core)
 
   * `tab-active`, `tab-inactive` — active and inactive tabs in `Selkie::Widget::TabBar`
 
+Defaulted UI slots
+------------------
+
+These slots are used by controls and framework overlays. They default from the required core slots so existing themes keep working, but 1.0 themes should override them when they need a fully custom palette.
+
+  * `control-focused` — focused button/checkbox style
+
+  * `selection` — selected text and caret inversion style
+
+  * `overlay-title`, `overlay-key` — modal/overlay headings and key names
+
+  * `modal-backdrop` — dim plane behind modals
+
+  * `toast` — default transient toast style
+
+  * `password-empty`, `password-weak`, `password-fair`, `password-good`, `password-strong`, `password-very-strong` — password-strength meter bands
+
 Chart slots (defaulted, override for chart-rich apps)
 -----------------------------------------------------
 
@@ -195,6 +212,54 @@ Active tab in `Selkie::Widget::TabBar`. Distinct background so the selected tab 
 ### has Selkie::Style $.tab-inactive
 
 Inactive tabs in `Selkie::Widget::TabBar`.
+
+### has Selkie::Style $.control-focused
+
+Focused button / checkbox style. Defaults to `tab-active` so existing themes inherit an obvious active-control treatment.
+
+### has Selkie::Style $.selection
+
+Text-selection and caret style. Defaults to a reverse-like style based on focused input colors.
+
+### has Selkie::Style $.overlay-title
+
+Modal and overlay title style. Defaults to focused border color.
+
+### has Selkie::Style $.overlay-key
+
+Key label / command grouping style inside overlays.
+
+### has Selkie::Style $.modal-backdrop
+
+Full-screen dim plane behind modal content.
+
+### has Selkie::Style $.toast
+
+Default transient toast style.
+
+### has Selkie::Style $.password-empty
+
+Empty password-strength meter band.
+
+### has Selkie::Style $.password-weak
+
+Weak password-strength meter band.
+
+### has Selkie::Style $.password-fair
+
+Fair password-strength meter band.
+
+### has Selkie::Style $.password-good
+
+Good password-strength meter band.
+
+### has Selkie::Style $.password-strong
+
+Strong password-strength meter band.
+
+### has Selkie::Style $.password-very-strong
+
+Very strong password-strength meter band.
 
 ### has Selkie::Style $.graph-axis
 

@@ -86,6 +86,23 @@ sub current-active-modal(--> Mu) is export {
     MODAL-PROVIDER();
 }
 
+#|( True when C<$widget> is outside the active modal tree and therefore
+    should suppress out-of-band painting such as sprixels. Widgets inside
+    the active modal, including descendants of its content tree, are not
+    occluded. )
+sub widget-occluded-by-active-modal(Mu $widget --> Bool) is export {
+    my $modal = current-active-modal();
+    return False without $modal;
+
+    my $p = $widget;
+    while $p.defined {
+        return False if $p === $modal;
+        return True unless $p.can('parent').elems > 0;
+        $p = $p.parent;
+    }
+    True;
+}
+
 # --- Tree-walking helpers -------------------------------------------------
 
 #|( Walk every tree root and mark dirty any widget whose absolute screen

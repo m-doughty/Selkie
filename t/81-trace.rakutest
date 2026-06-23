@@ -18,7 +18,7 @@ subtest "off mode records nothing" => {
 };
 
 subtest "trace mode writes Chrome Trace JSON" => {
-    plan 5;
+    plan 7;
     my $path = tmp-path('trace.json');
     Selkie::Trace.init(mode => 'trace', trace-path => $path);
     ok Selkie::Trace.trace-enabled, "trace mode enabled";
@@ -33,6 +33,8 @@ subtest "trace mode writes Chrome Trace JSON" => {
     my $json = $path.IO.slurp;
     like $json, /'"traceEvents"'/, "trace file has traceEvents";
     like $json, /'test.span'/, "trace file has span event";
+    unlike $json, /'"ts":null'/, "trace timestamps are numeric";
+    unlike $json, /'"dur":null'/, "trace durations are numeric";
     $path.IO.unlink if $path.IO.e;
 };
 

@@ -90,7 +90,6 @@ use Selkie::Widget::Button;
 use Selkie::Layout::VBox;
 use Selkie::Layout::HBox;
 use Selkie::Sizing;
-use Selkie::Style;
 
 unit class Selkie::Widget::ConfirmModal;
 
@@ -125,7 +124,7 @@ method build(
     $content.add: Selkie::Widget::Text.new(
         text   => $title,
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x7AA2F7, bold => True),
+        theme-slot => 'overlay-title',
     );
 
     # Spacer
@@ -136,8 +135,7 @@ method build(
     my $message-widget = Selkie::Widget::RichText.new(sizing => Sizing.flex);
     $message-widget.set-content([
         Selkie::Widget::RichText::Span.new(
-            text  => $message,
-            style => Selkie::Style.new(fg => 0xC0C0C0),
+            text => $message,
         ),
     ]);
     $content.add($message-widget);

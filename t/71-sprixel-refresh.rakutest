@@ -9,13 +9,14 @@ use Selkie::Sizing;
 
 # sprixel-refresh-idle-threshold defends against terminals (notably
 # Kitty) that drop direct-placement graphics on tab switch while
-# preserving the cell buffer. The run loop catches "first input after
-# a long-enough idle" and forces every Image to re-emit its sprixel
-# on the next render. This file exercises the parts that don't need
-# a live notcurses instance: the Kitty-detection class method, the
-# tree-walking refresh helper's behavior on real Image widgets, and
-# the source-level structural invariants that wire the threshold
-# into TWEAK and the run loop.
+# preserving the cell buffer. The run loop catches both "first input
+# after a long-enough idle" and "still idle after the refresh interval"
+# so every Image re-emits its sprixel without waiting for a click/key.
+# This file exercises the parts that don't need a live notcurses
+# instance: the Kitty-detection class method, the tree-walking refresh
+# helper's behavior on real Image widgets, and source-level structural
+# invariants that wire the threshold/interval into TWEAK and the run
+# loop.
 
 plan 7;
 
@@ -116,13 +117,16 @@ subtest 'walk is safe on an empty/undef tree' => {
 # the run loop firing the refresh on idle return — needs a live App
 # (and therefore notcurses), so we lock in the contract on the source.
 
-my $src-path = $?FILE.IO.parent.parent.add('lib/Selkie/App.rakumod');
-my $src = $src-path.slurp;
+my $app-src-path = $?FILE.IO.parent.parent.add('lib/Selkie/App.rakumod');
+my $loop-src-path = $?FILE.IO.parent.parent.add('lib/Selkie/App/Internal/RenderLoop.rakumod');
+my $src = $app-src-path.slurp ~ "\n" ~ $loop-src-path.slurp;
 
 subtest 'attribute + helpers are declared in App' => {
-    plan 3;
+    plan 4;
     like $src, /'has Num $.sprixel-refresh-idle-threshold'/,
         'public Num attribute declared';
+    like $src, /'has Num $.sprixel-refresh-idle-interval'/,
+        'public refresh interval attribute declared';
     like $src, /'method force-refresh-sprixels'/,
         'force-refresh-sprixels method exists';
     like $src, /'method detect-sprixel-bug-prone-terminal'/,
@@ -130,16 +134,22 @@ subtest 'attribute + helpers are declared in App' => {
 };
 
 subtest 'TWEAK + run loop wire the refresh in' => {
-    plan 2;
+    plan 4;
     # TWEAK auto-defaults from the detection method when caller didn't pass.
     like $src,
         /'$!sprixel-refresh-idle-threshold.defined' .*? 'detect-sprixel-bug-prone-terminal'/,
         'TWEAK consults the detection method to pick the default';
-    # Run loop fires force-refresh-sprixels gated on the threshold > 0e0
-    # AND the elapsed idle exceeding the threshold.
     like $src,
-        /'$!sprixel-refresh-idle-threshold' \s* '>' \s* '0e0' .*? 'force-refresh-sprixels'/,
-        'run loop guards on threshold > 0e0 and calls force-refresh-sprixels';
+        /'$!sprixel-refresh-idle-interval' \s* '//' \s* '=' \s* '0.5e0'/,
+        'TWEAK supplies the idle refresh interval default';
+    # Run loop fires force-refresh-sprixels through the helper, gated on
+    # threshold and interval, rather than waiting only for input dispatch.
+    like $src,
+        /'maybe-refresh-sprixels-after-idle' .*? 'force-refresh-sprixels'/,
+        'run loop helper calls force-refresh-sprixels';
+    like $src,
+        /'unless $user-activity'/,
+        'run loop refreshes sprixels during idle frames';
 };
 
 done-testing;

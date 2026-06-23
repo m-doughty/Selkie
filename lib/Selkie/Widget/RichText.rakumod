@@ -134,7 +134,7 @@ method render() {
 
     my UInt $visible = self.rows min @!wrapped-lines.elems;
     my Bool $has-overflow = @!wrapped-lines.elems > self.rows && $visible > 0;
-    my $dim = Selkie::Style.new(fg => 0x606080);
+    my $dim = self.theme.text-dim;
 
     if $!truncated-top && $has-overflow {
         # Show LAST lines with '...' as first line

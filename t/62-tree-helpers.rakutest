@@ -38,7 +38,7 @@ class PlottedContainer does Selkie::Widget {
     method render() { self.clear-dirty }
 }
 
-plan 5;
+plan 6;
 
 subtest 'mark-widgets-in-rect-dirty marks intersecting widgets' => {
     plan 3;
@@ -106,6 +106,25 @@ subtest 'modal provider round-trips a widget' => {
     ok  current-active-modal() === $modal, 'modal returned';
     set-modal-provider(-> { Nil });
     is  current-active-modal(), Nil, 'cleared';
+};
+
+subtest 'active modal occlusion follows widget ancestry' => {
+    plan 4;
+    my $modal = PlottedContainer.new(:abs-y(0), :abs-x(0), :rows(20), :cols(40));
+    my $inside = Plotted.new(:parent($modal));
+    my $outside = Plotted.new;
+
+    set-modal-provider(-> { Nil });
+    nok widget-occluded-by-active-modal($outside),
+        'without active modal, no widget is occluded';
+
+    set-modal-provider(-> { $modal });
+    nok widget-occluded-by-active-modal($modal),
+        'the active modal itself is not occluded';
+    nok widget-occluded-by-active-modal($inside),
+        'descendants of the active modal are not occluded';
+    ok widget-occluded-by-active-modal($outside),
+        'widgets outside the active modal tree are occluded';
 };
 
 # Reset providers so any test files that follow start fresh

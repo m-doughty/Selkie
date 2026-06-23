@@ -4,7 +4,26 @@ use lib 'lib';
 use Selkie::Theme;
 use Selkie::Style;
 
-plan 6;
+plan 9;
+
+sub minimal-theme() {
+    Selkie::Theme.new(
+        base              => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x000000),
+        border            => Selkie::Style.new(fg => 0x444444),
+        border-focused    => Selkie::Style.new(fg => 0x00FF00, bold => True),
+        text              => Selkie::Style.new(fg => 0xEEEEEE),
+        text-dim          => Selkie::Style.new(fg => 0x888888),
+        text-highlight    => Selkie::Style.new(fg => 0xFFFFFF, bold => True),
+        input             => Selkie::Style.new(fg => 0xEEEEEE, bg => 0x111111),
+        input-focused     => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x222222),
+        input-placeholder => Selkie::Style.new(fg => 0x666666, italic => True),
+        scrollbar-track   => Selkie::Style.new(fg => 0x333333),
+        scrollbar-thumb   => Selkie::Style.new(fg => 0x00FF00),
+        divider           => Selkie::Style.new(fg => 0x555555),
+        tab-active        => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x00FF00, bold => True),
+        tab-inactive      => Selkie::Style.new(fg => 0x888888),
+    );
+}
 
 subtest "default theme construction" => {
     plan 1;
@@ -13,7 +32,7 @@ subtest "default theme construction" => {
 };
 
 subtest "default theme has all required slots" => {
-    plan 12;
+    plan 14;
     my $t = Selkie::Theme.default;
     ok $t.base.defined, "base defined";
     ok $t.border.defined, "border defined";
@@ -27,6 +46,25 @@ subtest "default theme has all required slots" => {
     ok $t.scrollbar-track.defined, "scrollbar-track defined";
     ok $t.scrollbar-thumb.defined, "scrollbar-thumb defined";
     ok $t.divider.defined, "divider defined";
+    ok $t.tab-active.defined, "tab-active defined";
+    ok $t.tab-inactive.defined, "tab-inactive defined";
+};
+
+subtest "defaulted production UI slots are available" => {
+    plan 12;
+    my $t = Selkie::Theme.default;
+    ok $t.control-focused.defined, "control-focused defined";
+    ok $t.selection.defined, "selection defined";
+    ok $t.overlay-title.defined, "overlay-title defined";
+    ok $t.overlay-key.defined, "overlay-key defined";
+    ok $t.modal-backdrop.defined, "modal-backdrop defined";
+    ok $t.toast.defined, "toast defined";
+    ok $t.password-empty.defined, "password-empty defined";
+    ok $t.password-weak.defined, "password-weak defined";
+    ok $t.password-fair.defined, "password-fair defined";
+    ok $t.password-good.defined, "password-good defined";
+    ok $t.password-strong.defined, "password-strong defined";
+    ok $t.password-very-strong.defined, "password-very-strong defined";
 };
 
 subtest "default theme colors are set" => {
@@ -50,6 +88,28 @@ subtest "custom slot - set and retrieve" => {
     my $t = Selkie::Theme.default;
     $t.custom<my-slot> = $custom;
     is $t.slot("my-slot").fg, 0x123456, "custom slot retrieved";
+};
+
+subtest "slot resolves built-in theme slots before custom fallback" => {
+    plan 5;
+    my $t = Selkie::Theme.default;
+    is $t.slot("overlay-title").fg, $t.overlay-title.fg, "overlay-title resolved";
+    is $t.slot("control-focused").bg, $t.control-focused.bg, "control-focused resolved";
+    is $t.slot("selection").bg, $t.selection.bg, "selection resolved";
+    is $t.slot("graph-line").fg, $t.graph-line.fg, "graph-line resolved";
+    is $t.slot("password-good").fg, $t.password-good.fg, "password-good resolved";
+};
+
+subtest "custom theme without password slots keeps compatible band defaults" => {
+    plan 7;
+    my $t = minimal-theme;
+    is $t.password-empty.fg, 0x888888, "empty band derives from text-dim";
+    is $t.password-weak.fg, 0xE06060, "weak band default";
+    is $t.password-fair.fg, 0xE0A040, "fair band default";
+    is $t.password-good.fg, 0xE0E040, "good band default";
+    is $t.password-strong.fg, 0x80E060, "strong band default";
+    is $t.password-very-strong.fg, 0x40E080, "very strong band default";
+    is $t.slot("password-empty").fg, 0x888888, "password slot lookup works";
 };
 
 subtest "default theme border-focused is bold" => {

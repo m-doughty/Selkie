@@ -26,7 +26,7 @@ DESCRIPTION
 
 A block of text rendered onto a single plane. Word-wraps automatically when the text exceeds the widget's width — words longer than the line are hard-broken at the character level.
 
-Styled via the optional `style` attribute. If omitted, inherits the theme's `text` slot.
+Styled via the optional `style` attribute. If omitted, inherits the theme's `text` slot. Pass `theme-slot` for framework-built text that should follow a semantic theme slot such as `overlay-title`.
 
 `Text` implements `render-region(offset, height)`, so it plays correctly with `Selkie::Widget::ScrollView` for long content.
 
@@ -80,6 +80,10 @@ The text to render. Can include newlines — each line is wrapped independently.
 
 Optional style override. If undefined, the theme's `text` slot is used.
 
+### has Str $.theme-slot
+
+Optional theme slot name to use when `style` is not set.
+
 ### method set-text
 
 ```raku
@@ -99,6 +103,16 @@ method set-style(
 ```
 
 Replace the style override. Pass an undefined Selkie::Style to revert to the theme default.
+
+### method set-theme-slot
+
+```raku
+method set-theme-slot(
+    Str $slot
+) returns Mu
+```
+
+Replace the semantic theme slot used when `style` is not set.
 
 ### method logical-height
 

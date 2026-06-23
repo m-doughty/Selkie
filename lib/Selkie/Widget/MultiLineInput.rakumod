@@ -508,8 +508,9 @@ method render() {
         # overlap per-row against the normalised selection bounds.
         if self.has-selection {
             my ($s, $e) = self.selection-range;
-            ncplane_set_fg_rgb(self.plane, $style.bg // 0x1A1A2E);
-            ncplane_set_bg_rgb(self.plane, $style.fg // 0xFFFFFF);
+            my $selection = self.theme.selection;
+            ncplane_set_fg_rgb(self.plane, $selection.fg // $style.bg) if ($selection.fg // $style.bg).defined;
+            ncplane_set_bg_rgb(self.plane, $selection.bg // $style.fg) if ($selection.bg // $style.fg).defined;
             for ^$visible-rows -> $row {
                 my UInt $vline-idx = $!scroll-y + $row;
                 last if $vline-idx >= @vrows.elems;
@@ -534,8 +535,9 @@ method render() {
             if $cursor-vrow >= 0 && $cursor-vrow < $visible-rows {
                 my $under = $!cursor-col < @!lines[$!cursor-row].chars
                     ?? @!lines[$!cursor-row].substr($!cursor-col, 1) !! ' ';
-                ncplane_set_fg_rgb(self.plane, $style.bg // 0x1A1A2E);
-                ncplane_set_bg_rgb(self.plane, $style.fg // 0xFFFFFF);
+                my $selection = self.theme.selection;
+                ncplane_set_fg_rgb(self.plane, $selection.fg // $style.bg) if ($selection.fg // $style.bg).defined;
+                ncplane_set_bg_rgb(self.plane, $selection.bg // $style.fg) if ($selection.bg // $style.fg).defined;
                 ncplane_putstr_yx(self.plane, $cursor-vrow, $cursor-vcol, $under);
             }
         }
@@ -873,26 +875,6 @@ method !do-delete() {
     self.mark-dirty;
 }
 
-method !move-left() {
-    if $!cursor-col > 0 {
-        $!cursor-col--;
-    } elsif $!cursor-row > 0 {
-        $!cursor-row--;
-        $!cursor-col = @!lines[$!cursor-row].chars;
-    }
-    self.mark-dirty;
-}
-
-method !move-right() {
-    if $!cursor-col < @!lines[$!cursor-row].chars {
-        $!cursor-col++;
-    } elsif $!cursor-row < @!lines.end {
-        $!cursor-row++;
-        $!cursor-col = 0;
-    }
-    self.mark-dirty;
-}
-
 method !move-up() {
     if $!cursor-row > 0 {
         $!cursor-row--;
@@ -905,39 +887,6 @@ method !move-down() {
     if $!cursor-row < @!lines.end {
         $!cursor-row++;
         $!cursor-col = $!cursor-col min @!lines[$!cursor-row].chars;
-    }
-    self.mark-dirty;
-}
-
-#|( Shift-Left: jump to the start of the current or previous word.
-    When the cursor is at column 0, the jump crosses the line
-    boundary and lands at the start of the last word on the
-    previous line (or column 0 of that line if the previous line
-    is empty). )
-method !move-word-left() {
-    if $!cursor-col == 0 {
-        return unless $!cursor-row > 0;
-        $!cursor-row--;
-        my $line = @!lines[$!cursor-row];
-        $!cursor-col = $line.chars > 0 ?? prev-word-pos($line, $line.chars).UInt !! 0;
-    } else {
-        my $line = @!lines[$!cursor-row];
-        $!cursor-col = prev-word-pos($line, $!cursor-col.Int).UInt;
-    }
-    self.mark-dirty;
-}
-
-#|( Shift-Right: jump to the start of the next word. When the cursor
-    is at the end of the current line, the jump crosses to column 0
-    of the next line. )
-method !move-word-right() {
-    my $line = @!lines[$!cursor-row];
-    if $!cursor-col >= $line.chars {
-        return unless $!cursor-row < @!lines.end;
-        $!cursor-row++;
-        $!cursor-col = 0;
-    } else {
-        $!cursor-col = next-word-pos($line, $!cursor-col.Int).UInt;
     }
     self.mark-dirty;
 }

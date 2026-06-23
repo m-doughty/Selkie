@@ -46,8 +46,8 @@ one centralized state atom with a one-way data flow:
 
 Handlers are B<pure functions>. Given a store and event payload, they
 return a list of effects. Effects are where side effects live — built-in
-ones (C<db>, C<dispatch>, C<async>) cover most needs; you can register
-your own with C<register-fx>.
+ones (C<db>, C<db-replace>, C<db-delete>, C<dispatch>, C<async>) cover
+most needs; you can register your own with C<register-fx>.
 
 =head2 Why?
 
@@ -119,6 +119,26 @@ $store.register-handler('user/logged-in', -> $st, %ev {
 
 =end code
 
+=head2 Replacing or deleting a subtree
+
+C<db> is a deep-merge effect. Use C<db-replace> when you need an exact
+replacement, including replacing a populated Hash with an empty Hash:
+
+=begin code :lang<raku>
+
+$store.register-handler('image-gen/clear', -> $st, %ev {
+    (db-delete => { path => <ui image-gen> },);
+});
+
+$store.register-handler('filters/reset', -> $st, %ev {
+    (db-replace => { path => <ui filters>, value => %() },);
+});
+
+=end code
+
+Both effects notify subscriptions watching the target path or overlapping
+ancestor/descendant paths.
+
 =head2 Async work
 
 The C<async> effect runs work on a worker thread, then dispatches a
@@ -186,7 +206,11 @@ pairs.
 
 =head2 Built-in effects
 
-=item C<< db => { ... } >> — deep-merge into the state tree. Nested hashes are merged recursively; non-hash values are set directly. This is the workhorse effect — most handlers return one.
+=item C<< db => { ... } >> — deep-merge into the state tree. Nested hashes are merged recursively; non-hash values are set directly. This is the workhorse effect — most handlers return one. An empty Hash merged into a populated Hash is a no-op because there are no keys to merge; use C<db-replace> or C<db-delete> when you need to clear a subtree.
+
+=item C<< db-replace => { path => <ui filters>, value => %() } >> — replace the value at C<path> exactly, auto-creating intermediate Hashes like C<assoc-in>. Use this when the new value must replace the old subtree rather than merge into it.
+
+=item C<< db-delete => { path => <ui image-gen> } >> — delete the key at C<path>. Missing paths are ignored. Use this to represent absence rather than storing a sentinel such as C<Nil>.
 
 =item C<< dispatch => { event => 'name', ...payload } >> — enqueue another event. Processed in the same tick.
 
@@ -362,9 +386,9 @@ has Bool $!subs-primed = False;
 # --- Push-based path subscription infrastructure -------------------
 #
 # Path subscriptions (`subscribe` + `subscribe-path-callback`) don't
-# get walked every tick. Instead, every mutation to the store (via
-# `assoc-in` or a `db` effect's deep-merge) records the affected
-# paths in `@!dirty-paths`. On tick, `!flush-push-subs` drains that
+# get walked every tick. Instead, every mutation to the store records
+# the affected paths in `@!dirty-paths` (`assoc-in`, `db`, `db-replace`,
+# and `db-delete` all use this path). On tick, `!flush-push-subs` drains that
 # set and fires the matching subscribers — those whose path is a
 # prefix of a written path (ancestor notification: "something in my
 # subtree changed") OR whose path has a written path as a prefix
@@ -429,8 +453,6 @@ method disable-debug() {
     $!debug-dispatches = $!debug-effects = $!debug-subscriptions = False;
 }
 
-method !debug-log-enabled(--> Bool) { $!debug-log.defined }
-
 method !log-line(Str:D $line) {
     return without $!debug-log;
     my $ts = now.Rat.fmt('%.3f');
@@ -467,6 +489,18 @@ method !fmt-value($v --> Str) {
 submethod TWEAK() {
     self.register-fx('db', -> $store, %params {
         $store!deep-merge(%params);
+    });
+
+    self.register-fx('db-replace', -> $store, %params {
+        die "db-replace fx requires :value" unless %params<value>:exists;
+        $store!replace-in(
+            $store!effect-path(%params, 'db-replace'),
+            %params<value>,
+        );
+    });
+
+    self.register-fx('db-delete', -> $store, %params {
+        $store!delete-in($store!effect-path(%params, 'db-delete'));
     });
 
     self.register-fx('dispatch', -> $store, %params {
@@ -1050,8 +1084,8 @@ method !run-effect(Str:D $fx-name, $fx-params, Str :$event) {
     if $!debug-effects {
         self!log-line("  → $fx-name: " ~ self!fmt-value($fx-params));
     }
-    my &handler = %!fx-handlers{$fx-name};
-    unless &handler {
+    my $handler = %!fx-handlers{$fx-name};
+    unless $handler ~~ Callable {
         self!log-line("    (unknown effect '$fx-name')") if $!debug-effects;
         with $span {
             .finish(known => False);
@@ -1096,7 +1130,7 @@ method !run-effect(Str:D $fx-name, $fx-params, Str :$event) {
               ~ "{$fx-params.^name}. Wrap it: \{ value => \$x \}, "
               ~ "or pass an empty Hash for no payload.";
         }
-        handler(self, $fx-params);
+        $handler(self, $fx-params);
     }
     with $span {
         .finish(known => True);
@@ -1286,6 +1320,38 @@ method !sub-changed(%sub, $current --> Bool) {
 
 method !deep-merge(%updates) {
     self!merge-into(%!db, %updates, ());
+}
+
+method !effect-path(%params, Str:D $fx-name --> List) {
+    die "$fx-name fx requires :path" unless %params<path>:exists;
+    my $path = %params<path>;
+    my @path = $path ~~ Positional ?? $path.list !! ($path,);
+    die "$fx-name fx path must not be empty" unless @path.elems;
+    @path.List;
+}
+
+method !replace-in(@path, $value) {
+    my $target = %!db;
+    for @path[0 ..^ @path.end] -> $key {
+        $target{$key} = {} unless $target{$key} ~~ Associative;
+        $target = $target{$key};
+    }
+    $target{@path[*-1]} = $value;
+    self!mark-path-dirty(@path.List);
+}
+
+method !delete-in(@path) {
+    my $target = %!db;
+    for @path[0 ..^ @path.end] -> $key {
+        return unless $target ~~ Associative;
+        return unless $target{$key}:exists;
+        return unless $target{$key} ~~ Associative;
+        $target = $target{$key};
+    }
+    return unless $target ~~ Associative;
+    return unless $target{@path[*-1]}:exists;
+    $target{@path[*-1]}:delete;
+    self!mark-path-dirty(@path.List);
 }
 
 method !merge-into(%target, %source, @path-so-far) {

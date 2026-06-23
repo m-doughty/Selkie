@@ -97,6 +97,11 @@ for @module-files.sort -> $src {
     my $err = $proc.err.slurp(:close);
 
     if $proc.exitcode != 0 || $md.chars == 0 {
+        if $out.e && $out.slurp.chars > 0 {
+            note "! $mod: empty or failed ({$err.lines.head // ''}); keeping existing docs/api/$outname";
+            @generated.push({ :$mod, :file($outname) });
+            next;
+        }
         note "! $mod: empty or failed ({$err.lines.head // ''})";
         next;
     }
@@ -122,34 +127,34 @@ for @module-files.sort -> $src {
 # Build an index page, grouped by category.
 #
 # Classification rules:
-#   - Selkie::Layout::* — layouts
-#   - Selkie::Widget::*RichText::Span — under display widgets
-#   - Selkie::Widget::{Text,RichText,TextStream,Image,ProgressBar,Spinner} — display
-#   - Selkie::Widget::{TextInput,MultiLineInput,Button,Checkbox,RadioGroup,Select} — input
-#   - Selkie::Widget::{ListView,CardList,ScrollView,Table} — lists / data
-#   - Selkie::Widget::{Border,Modal,ConfirmModal,FileBrowser,Toast,TabBar,CommandPalette} — chrome / overlays
-#   - Core: Selkie, Selkie::App, Selkie::Widget, Selkie::Container, Selkie::Store, Selkie::ScreenManager, Selkie::Event, Selkie::Sizing, Selkie::Style, Selkie::Theme
+#   - Core/framework modules are grouped first.
+#   - Layout, display, input, list/data, chrome/overlay, chart, and test
+#     helper modules follow.
 #
 # Anything that doesn't match falls into "Other".
 
 my %categories =
-    'Core'               => <Selkie Selkie::App Selkie::Widget Selkie::Container Selkie::Store Selkie::ScreenManager Selkie::Event Selkie::Sizing Selkie::Style Selkie::Theme>,
-    'Layouts'            => <Selkie::Layout::VBox Selkie::Layout::HBox Selkie::Layout::Split>,
+    'Core'               => <Selkie Selkie::App Selkie::Widget Selkie::Container Selkie::Store Selkie::ScreenManager Selkie::Event Selkie::EffectiveBounds Selkie::Sizing Selkie::Style Selkie::Theme Selkie::Trace Selkie::Tree>,
+    'Internal implementation' => <Selkie::App::Internal::Dispatch Selkie::App::Internal::ErrorLog Selkie::App::Internal::FocusTree Selkie::App::Internal::HitTest Selkie::App::Internal::IdleBudget Selkie::App::Internal::OverlayTree Selkie::App::Internal::RenderLoop Selkie::App::Internal::ScreenModalLifecycle Selkie::App::Internal::Terminal Selkie::App::Internal::TerminalSequences>,
+    'Layouts'            => <Selkie::Layout::Allocate Selkie::Layout::VBox Selkie::Layout::HBox Selkie::Layout::Split>,
     'Display widgets'    => <Selkie::Widget::Text Selkie::Widget::RichText Selkie::Widget::RichText::Span Selkie::Widget::TextStream Selkie::Widget::Image Selkie::Widget::ProgressBar Selkie::Widget::Spinner>,
-    'Input widgets'      => <Selkie::Widget::TextInput Selkie::Widget::MultiLineInput Selkie::Widget::Button Selkie::Widget::Checkbox Selkie::Widget::RadioGroup Selkie::Widget::Select>,
-    'List widgets'       => <Selkie::Widget::ListView Selkie::Widget::CardList Selkie::Widget::ScrollView Selkie::Widget::Table>,
-    'Chrome / overlays'  => <Selkie::Widget::Border Selkie::Widget::Modal Selkie::Widget::ConfirmModal Selkie::Widget::FileBrowser Selkie::Widget::Toast Selkie::Widget::TabBar Selkie::Widget::CommandPalette>,
-    'Test helpers'       => <Selkie::Test::Keys Selkie::Test::Supply Selkie::Test::Store Selkie::Test::Focus Selkie::Test::Tree Selkie::Test::Snapshot>,
+    'Input widgets'      => <Selkie::Widget::TextInput Selkie::Widget::MultiLineInput Selkie::Widget::Button Selkie::Widget::Checkbox Selkie::Widget::RadioGroup Selkie::Widget::Select Selkie::Widget::PasswordStrength>,
+    'List widgets'       => <Selkie::Widget::ListView Selkie::Widget::CardList Selkie::Widget::ViewportedCardList Selkie::Widget::ScrollView Selkie::Widget::Table>,
+    'Chrome / overlays'  => <Selkie::Widget::Border Selkie::Widget::Modal Selkie::Widget::ConfirmModal Selkie::Widget::FileBrowser Selkie::Widget::HelpOverlay Selkie::Widget::Toast Selkie::Widget::TabBar Selkie::Widget::CommandPalette Selkie::Widget::FocusableByDefault>,
+    'Charts'             => <Selkie::Plot::Palette Selkie::Plot::Scaler Selkie::Plot::Ticks Selkie::Widget::Axis Selkie::Widget::Legend Selkie::Widget::Plot Selkie::Widget::Sparkline Selkie::Widget::BarChart Selkie::Widget::Histogram Selkie::Widget::Heatmap Selkie::Widget::ScatterPlot Selkie::Widget::LineChart>,
+    'Test helpers'       => <Selkie::Test::Keys Selkie::Test::Supply Selkie::Test::Store Selkie::Test::Focus Selkie::Test::Tree Selkie::Test::Snapshot Selkie::Test::Snapshot::Harness>,
 ;
 
 # Preferred section ordering for the index
 my @section-order = (
     'Core',
+    'Internal implementation',
     'Layouts',
     'Display widgets',
     'Input widgets',
     'List widgets',
     'Chrome / overlays',
+    'Charts',
     'Test helpers',
     'Other',
 );

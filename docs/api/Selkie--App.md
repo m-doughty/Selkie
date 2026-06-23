@@ -218,14 +218,6 @@ The theme installed on every screen's root. Defaults to `Selkie::Theme.default` 
 
 The reactive store owned by this app. Constructed automatically on `.new`; every screen added to the app gets this store propagated into its widget tree. Subscribe to state paths from widgets via `self.subscribe(...)`.
 
-### has atomicint $!resize-pending
-
-Set asynchronously by our SIGWINCH handler when the terminal is resized. Consumed by `!maybe-check-terminal-resize`, which clears the flag and bypasses the 12 Hz rate-limit so the new dims propagate on the very next loop iteration. Atomic because the signal callback runs on whatever thread libuv dispatches to, while the main loop reads it from the application thread.
-
-### has Mu $!resize-tap
-
-Tap on Raku's signal(SIGWINCH) Supply. Stored so `shutdown` can close it cleanly — without explicit close, the tap keeps the App object alive past shutdown via the Supply's subscriber list, and SIGWINCH after shutdown would still try to fire the (now invalid) handler.
-
 ### has Positional @!crash-restore-taps
 
 Taps for asynchronously-recoverable fatal signals (SIGABRT, SIGTERM, SIGHUP, SIGQUIT). When any of these arrives we run `shutdown` so the terminal returns to cooked mode and the alternate screen is exited before the process dies. Without these taps the kernel takes the default action (terminate) and Selkie's LEAVE / END / CATCH cleanup never runs, leaving the user staring at a wedged shell. SIGSEGV / SIGBUS / SIGILL / SIGFPE bypass Raku's Supply-based dispatch (the process is dead by the time the scheduler thread wakes); restoring on those requires a NativeCall sigaction-based handler running in the offending thread, which is out of scope for this change.
@@ -236,7 +228,11 @@ Hot-rate frame budget in Hz. The main loop caps itself at this rate while the **
 
 ### has Num $.sprixel-refresh-idle-threshold
 
-Seconds of input-idle before the next input event triggers a forced re-emit of every [Selkie::Widget::Image](Selkie--Widget--Image.md)'s sprixel. Defends against terminals that drop or fail to redraw inline graphics on tab / window-focus changes — Kitty's per-tab compositor is the canonical example: switching to another Kitty tab and back typically restores the cell buffer but **not** the direct-placement graphics that notcurses emitted there, so any Image whose owning widget hasn't dirtied since the switch stays visually blank even though Selkie's blit-plane cache thinks it's still live. The fix surface is the next input event after the user comes back: the run loop compares `now - last-user-activity` against this threshold and, when it crosses, calls `force-refresh-sprixels` before dispatching the input. User idle specifically — background store traffic (a streaming response, image-gen progress) doesn't reset the clock, so a tab switch during a long-running job still triggers the refresh. That's the cheapest available signal — terminal focus events (CSI 1004) aren't surfaced through notcurses's input parser, and we can't read raw stdin in parallel without fighting notcurses for it. Defaults: `5e0` on Kitty (detected via `KITTY_WINDOW_ID` or `TERM` starting with `xterm-kitty`); `0e0` (disabled) elsewhere. Set to `0e0` explicitly to opt out even on Kitty, or to a higher value to reduce the frequency of refreshes during normal pauses. The cost of a triggered refresh is roughly `O(images-in-tree)` destroy-blit-plane calls plus the same number of fresh blits on the next render — sub-millisecond per Image on terminals where the image data is cached terminal-side (Kitty by image ID), a few ms per Image elsewhere. The tree walk itself is free on apps without Images.
+Seconds of user-idle before the run loop begins forcing every [Selkie::Widget::Image](Selkie--Widget--Image.md) to re-emit its sprixel. Defends against terminals that drop or fail to redraw inline graphics on tab / window-focus changes — Kitty's per-tab compositor is the canonical example: switching to another Kitty tab and back typically restores the cell buffer but **not** the direct-placement graphics that notcurses emitted there, so any Image whose owning widget hasn't dirtied since the switch stays visually blank even though Selkie's blit-plane cache thinks it's still live. User idle specifically — background store traffic (a streaming response, image-gen progress) doesn't reset the clock, so a tab switch during a long-running job still refreshes. The loop also runs this check before dispatching the first input after an idle gap, but it no longer waits for that input: once this threshold is crossed, the idle loop keeps re-emitting at `sprixel-refresh-idle-interval` until the user interacts again. Defaults: `0.5e0` on Kitty (detected via `KITTY_WINDOW_ID` or `TERM` starting with `xterm-kitty`); `0e0` (disabled) elsewhere. Set to `0e0` explicitly to opt out even on Kitty. The cost of a triggered refresh is roughly `O(images-in-tree)` destroy-blit-plane calls plus fresh blits for visible Images on the next render. The tree walk itself is free on apps without Images.
+
+### has Num $.sprixel-refresh-idle-interval
+
+Minimum seconds between automatic idle sprixel refreshes once `sprixel-refresh-idle-threshold` has been crossed. Defaults to `0.5e0`, which means a Kitty tab regains images within one idle frame or two at Selkie's deep-idle 4 Hz cadence without continuously re-emitting on every frame.
 
 ### has Str $.error-log
 
@@ -249,22 +245,6 @@ method screen-manager() returns Selkie::ScreenManager
 ```
 
 The screen manager. Useful for `.active-screen` and `.screen-names` — you don't typically need to manipulate it directly, since the `add-screen` and `switch-screen` methods on `Selkie::App` are preferred.
-
-### method collect-tree-roots
-
-```raku
-method collect-tree-roots() returns List
-```
-
-Yield the live list of widget tree roots that framework-level helpers should walk: the active screen's root, every modal in the stack (top-most last), and the toast overlay if mounted. Used by [Selkie::Tree](Selkie--Tree.md)'s `mark-widgets-in-rect-dirty` (cell cleanup after sprixel destroy) and analogous helpers. Re-evaluated on every call so callers always see the current tree, even immediately after `show-modal` / `close-modal` or screen switches.
-
-### method active-modal-or-nil
-
-```raku
-method active-modal-or-nil() returns Mu
-```
-
-The topmost open modal as a defined widget, or Nil when the stack is empty. Wraps the existing `!active-modal` private method which returns the Modal type object when empty — Nil is what [Selkie::Tree](Selkie--Tree.md)'s `current-active-modal` contract expects.
 
 ### method detect-sprixel-bug-prone-terminal
 
@@ -281,27 +261,6 @@ method force-refresh-sprixels() returns Nil
 ```
 
 Walk the live tree (active screen + modals + toast) and force every [Selkie::Widget::Image](Selkie--Widget--Image.md) to re-emit its sprixel on the next render: destroy the live blit-plane (which also clears the Image's geometry cache so the next render takes the cache-miss path) and mark the Image dirty (in case it had no live blit-plane and so destroy was a no-op — the mark-widgets-in-rect-dirty walk inside destroy only fires for Images that actually had a blit to tear down). Called automatically by `run` when an input event arrives after `sprixel-refresh-idle-threshold` seconds of input-idle (the "user came back from a Kitty tab" heuristic). Apps can also call it directly — e.g., from a manual-refresh keybind, or after an operation known to bypass the auto-refresh signal.
-
-### method mark-all-images-dirty
-
-```raku
-method mark-all-images-dirty() returns Nil
-```
-
-Walk the live tree (active screen + modals + toast) and mark every [Selkie::Widget::Image](Selkie--Widget--Image.md) dirty. Used after modal mount / unmount / toast hide / terminal resize so each Image's render method runs its geometry-diff on the next frame and emits or destroys its blit-plane as appropriate. Cheap walk; called only on occlusion-state transitions and resizes.
-
-### method park-images-in-rect
-
-```raku
-method park-images-in-rect(
-    Int :$abs-y!,
-    Int :$abs-x!,
-    Int :$rows! where { ... },
-    Int :$cols! where { ... }
-) returns Nil
-```
-
-Walk the live tree and call `park` on every [Selkie::Widget::Image](Selkie--Widget--Image.md) whose absolute screen bounds intersect the given rectangle. Used by the toast layer to push Images underneath the toast strip out of the visible area. Parked Images move their plane to an absolute-off-viewport row regardless of cascade depth, and their blit-plane is destroyed; the next layout pass that calls `reposition` on Image automatically un-parks.
 
 ### method focused
 
@@ -387,14 +346,6 @@ method build-terminal-cleanup-sequence() returns Str
 
 Build the "exit terminal protocol" escape sequence emitted by `shutdown` as a belt-and-suspenders layer on top of `notcurses_stop`. Why it exists: `notcurses_stop` handles most of this on most terminals, but the Kitty keyboard protocol push (`CSI ` n u>) doesn't reliably pop on iTerm2 — after the app exits every keystroke arrives as `CSI codepoint u` at the shell and the user sees literal escape codes where typing should be. The Kitty pop is the load-bearing fix; the other disables ride along on the same emit because every one is idempotent ("disable a mode that's already off" is a no-op on every terminal that parses them), so any future protocol leak that `notcurses_stop` misses is also covered. Sequences, in order: show cursor, reset SGR, mouse tracking off (every encoding variant), focus event reporting off, bracketed paste off, modify-other-keys off, Kitty kbd protocol pop ×3 (overshoots a single push in case anything else nested), alt-screen exit. Factored as a class method so tests can verify the exact bytes without spinning up a notcurses instance.
 
-### method emit-terminal-cleanup
-
-```raku
-method emit-terminal-cleanup() returns Nil
-```
-
-Write the terminal-cleanup escape sequence to `/dev/tty` as the final step of `shutdown`. Bypasses notcurses's output buffering by going direct to the tty (same pattern as `set-title`). Best-effort: missing `/dev/tty`, failed open, or failed write are all silently swallowed — at this point the app is shutting down and there's nowhere useful to surface an error.
-
 ### method log-terminal-startup-state
 
 ```raku
@@ -413,16 +364,6 @@ method toast(
 ```
 
 Show a temporary message bar at the bottom of the screen. It auto-dismisses after `$duration` seconds (default 2). The toast overlay is created lazily on first call — subsequent toasts reuse the same widget.
-
-### method maybe-unpark-toast
-
-```raku
-method maybe-unpark-toast(
-    Bool $just-hidden
-) returns Mu
-```
-
-Mark Images dirty under the now-hidden toast so they re-blit on the next render. `$!toast.tick` returns True on the frame the toast visibility flips off; the main loop already uses that to force an extra render. We hook the same signal to mark Images dirty so any blit destroyed when the toast mounted gets restored.
 
 ### method show-modal
 
@@ -556,67 +497,6 @@ method run() returns Mu
 
 Start the event loop. Blocks until `quit` is called or an unhandled exception bubbles up. Each iteration handles: input polling, event dispatch, frame callbacks, store tick, focus action processing, toast tick, and rendering. The tick rate follows the idle ladder (see `pick-frame-budget`): the hot rate while the user interacts, stepping down to 4 Hz at deep idle; store-only activity holds it at no more than 30 Hz. Idle work is minimized on each dimension: resize polling is throttled to ~12 Hz, the store tick only walks subscriptions when events were processed, and the renderer only composites to the terminal when a widget actually rendered (or the toast just auto-dismissed). A static screen produces near-zero CPU. The loop body is wrapped in a `CATCH` block: any thrown exception triggers an orderly shutdown, prints a backtrace to STDERR, and exits the process with status 1.
 
-### method is-paste-char
-
-```raku
-method is-paste-char(
-    Selkie::Event $ev
-) returns Bool
-```
-
-True when an input event is a "paste-eligible" character — a plain printable key with no Ctrl / Alt / Super modifier. Used by the drain loop to decide what to accumulate into the paste batch. Mod-Shift is allowed because capital letters arrive with it set and must be batched alongside everything else.
-
-### method flush-paste-batch
-
-```raku
-method flush-paste-batch(
-    Str:D $text
-) returns Mu
-```
-
-Apply an accumulated paste batch to the focused widget's `insert-text` method. Caller has already verified that the focused widget supports the method, so this is a single dispatch plus one O(n) buffer rebuild — total cost O(n) for the whole paste, not O(n²) the per-char path would incur.
-
-### method dispatch-mouse
-
-```raku
-method dispatch-mouse(
-    Selkie::Event $ev
-) returns Mu
-```
-
-Coordinate-based dispatch for mouse events. Resolves the deepest widget whose on-screen rectangle contains the click point, applies drag-capture so motion / release stay routed to the press's target, performs click-to-focus on focusable presses, annotates presses with their double / triple multiplicity, then bubbles the event up the parent chain — same consume-or-bubble rule as keyboard events. Modal isolation matches the keyboard path: clicks outside the active modal are dropped (or trigger a synthesized close on modals that opted in via `dismiss-on-click-outside`).
-
-### method is-button-id
-
-```raku
-method is-button-id(
-    Int $id where { ... }
-) returns Bool
-```
-
-True iff the given id is one of the `NCKEY_BUTTON1..11` keycodes. Pure motion (`NCKEY_MOTION`) and other input ids return False.
-
-### method button-from-id
-
-```raku
-method button-from-id(
-    Int $id where { ... }
-) returns UInt
-```
-
-Extract the 1-indexed button number from a button event id, or `0` for non-button events (motion, scroll wheel — which is technically buttons 4/5 but tracked as scroll, not press/release). Used for capture keying.
-
-### method widget-at
-
-```raku
-method widget-at(
-    Int $y,
-    Int $x
-) returns Selkie::Widget
-```
-
-Return the deepest widget whose on-screen rectangle contains the given absolute cell. Walks the active modal's content if a modal is open, otherwise the active screen's root. Children are tried after parents (depth-first), so a click inside a nested widget correctly resolves to the nested one. Type object if no widget matches (e.g. click in a region nothing has rendered to).
-
 ### method widget-at-in
 
 ```raku
@@ -628,32 +508,6 @@ method widget-at-in(
 ```
 
 Public hit-test against an arbitrary root. Returns the deepest widget whose on-screen rectangle contains the given absolute cell, falling back to `$root` itself when the point is in the root's own bounds but no descendant claims it. Returns the `Selkie::Widget` type object when the root doesn't contain the point. Two-phase resolution: =item **Phase 1**: walk the whole tree looking for any widget whose `claims-overlay-at` returns True. This catches widgets that paint outside their nominal rect (open dropdowns, popovers) — the layout-aware walk would miss them because their parent's `contains-point` doesn't extend over the overlay area. =item **Phase 2**: fall through to the standard depth-first containment walk. Exposed (rather than left private) so tests can exercise the coordinate-walk logic without needing a live App instance — same pattern as widget-attached. App's mouse dispatcher uses this with the active modal / screen root resolved at call time.
-
-### method check-terminal-resize
-
-```raku
-method check-terminal-resize() returns Bool
-```
-
-Check whether the terminal has been resized and, if so, propagate new dimensions through the widget tree and force a full terminal re-sync. Called from `!maybe-check-terminal-resize` when our SIGWINCH tap (installed in TWEAK) signals a pending resize. Also called synchronously by `!dispatch-event` when a `ResizeEvent` arrives through the input queue (legacy path; with `NCOPTION_NO_WINCH_SIGHANDLER` set, notcurses no longer emits these — but the path is harmless to keep as a defensive backstop). Calls `notcurses_refresh` at the top to force notcurses to re-query terminal dimensions via TIOCGWINSZ. Without this we'd own the SIGWINCH handler but never tell notcurses about the new size — its stdplane stays at the old dim and nothing reflows. The refresh also re-emits every cell at the (possibly new) dimensions; the trailing refresh after render does the same job against the freshly composited frame to nail down terminal state. Two refreshes per resize event is acceptable for a one-time signal-driven flow. Returns True if dims actually changed.
-
-### method maybe-check-terminal-resize
-
-```raku
-method maybe-check-terminal-resize() returns Bool
-```
-
-Flag-gated wrapper around `!check-terminal-resize`. Called from the main loop every frame; runs the underlying check only when our SIGWINCH tap has marked `$!resize-pending`. The CAS clears the flag atomically before the check runs, so if a second SIGWINCH fires mid-check the flag will be set again and re-trigger on the next loop iteration. Returns True when a dim change was actually detected and the UI re-flowed; False otherwise. Used by the idle ladder to treat a resize as user activity (snaps back to hot).
-
-### method render-frame
-
-```raku
-method render-frame(
-    Bool :$force = Bool::False
-) returns Mu
-```
-
-Render any dirty parts of the widget tree and, if anything actually rendered, composite the frame to the terminal via `notcurses_render`. The composite is **gated on whether any widget rendered this frame**. On a static screen — no dirty widgets, no visible toast — the frame is a no-op: we skip the compositor, the terminal diff, and the pty writes that would otherwise run ~60 Hz while idle. The `:force` flag overrides the gate. It's set by the main loop when `Toast.tick` reports that visibility just flipped off: the previous composite still shows the toast, so we need one more render to erase it even though no widget is dirty.
 
 ### method shutdown
 

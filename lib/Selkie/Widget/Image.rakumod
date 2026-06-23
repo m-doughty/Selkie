@@ -766,6 +766,14 @@ method render-viewport-crop(
     }
     $trace-exit = 'no-plane';
     return False without self.plane;
+    if self!is-occluded-by-modal {
+        self!debug-log("render-viewport-crop-occluded");
+        self!ensure-no-blit;
+        self.clear-dirty;
+        $trace-exit = 'occluded';
+        return True;
+    }
+
     self!load;
     $trace-exit = 'not-loaded';
     return False unless $!loaded;
@@ -922,14 +930,7 @@ method !ensure-no-blit() {
 }
 
 method !is-occluded-by-modal(--> Bool) {
-    my $modal = current-active-modal();
-    return False without $modal;
-    my $p = self.parent;
-    while $p.defined {
-        return False if $p === $modal;
-        $p = $p.parent;
-    }
-    True;
+    widget-occluded-by-active-modal(self);
 }
 
 #|( Create a fresh blit-plane sized to the Image's full plane area at

@@ -126,9 +126,7 @@ method render() {
     $display = $display.substr(0, $w) if $display.chars > $w;
 
     if $!focused {
-        ncplane_set_fg_rgb(self.plane, 0xFFFFFF);
-        ncplane_set_bg_rgb(self.plane, 0x4A4A8A);
-        ncplane_set_styles(self.plane, NCSTYLE_BOLD);
+        self.apply-style(self.theme.control-focused);
     } else {
         my $style = self.theme.text;
         self.apply-style($style);

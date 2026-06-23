@@ -30,7 +30,8 @@ when the text exceeds the widget's width — words longer than the line
 are hard-broken at the character level.
 
 Styled via the optional C<style> attribute. If omitted, inherits the
-theme's C<text> slot.
+theme's C<text> slot. Pass C<theme-slot> for framework-built text that
+should follow a semantic theme slot such as C<overlay-title>.
 
 C<Text> implements C<render-region(offset, height)>, so it plays
 correctly with C<Selkie::Widget::ScrollView> for long content.
@@ -94,6 +95,9 @@ has Str $.text = '';
 #| Optional style override. If undefined, the theme's C<text> slot is used.
 has Selkie::Style $.style;
 
+#| Optional theme slot name to use when C<style> is not set.
+has Str $.theme-slot;
+
 has @!wrapped-lines;
 
 #| Replace the displayed text. Re-wraps and marks the widget dirty.
@@ -110,6 +114,12 @@ method set-style(Selkie::Style $s) {
     self.mark-dirty;
 }
 
+#| Replace the semantic theme slot used when C<style> is not set.
+method set-theme-slot(Str $slot) {
+    $!theme-slot = $slot;
+    self.mark-dirty;
+}
+
 #| Number of lines the text wraps to at the current width. Used by
 #| C<ScrollView> to compute scrollable extent.
 method logical-height(--> UInt) {
@@ -121,7 +131,7 @@ method render() {
     return without self.plane;
     self!rewrap;
 
-    my $s = $!style // self.theme.text;
+    my $s = self!effective-style;
     self.apply-style($s);
     ncplane_erase(self.plane);
 
@@ -139,7 +149,7 @@ method render-region(UInt :$offset, UInt :$height) {
     return without self.plane;
     self!rewrap unless @!wrapped-lines;
 
-    my $s = $!style // self.theme.text;
+    my $s = self!effective-style;
     self.apply-style($s);
     ncplane_erase(self.plane);
 
@@ -149,6 +159,12 @@ method render-region(UInt :$offset, UInt :$height) {
         ncplane_putstr_yx(self.plane, $row++, 0, @!wrapped-lines[$line-idx]);
     }
     self.clear-dirty;
+}
+
+method !effective-style(--> Selkie::Style) {
+    $!style // ($!theme-slot.defined && $!theme-slot.chars
+        ?? self.theme.slot($!theme-slot)
+        !! self.theme.text);
 }
 
 method !rewrap() {

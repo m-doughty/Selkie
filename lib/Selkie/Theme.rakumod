@@ -106,6 +106,19 @@ predating the chart widgets keep working without modification.
 =item C<divider> — the split bar in C<Selkie::Layout::Split>
 =item C<tab-active>, C<tab-inactive> — active and inactive tabs in C<Selkie::Widget::TabBar>
 
+=head2 Defaulted UI slots
+
+These slots are used by controls and framework overlays. They default
+from the required core slots so existing themes keep working, but 1.0
+themes should override them when they need a fully custom palette.
+
+=item C<control-focused> — focused button/checkbox style
+=item C<selection> — selected text and caret inversion style
+=item C<overlay-title>, C<overlay-key> — modal/overlay headings and key names
+=item C<modal-backdrop> — dim plane behind modals
+=item C<toast> — default transient toast style
+=item C<password-empty>, C<password-weak>, C<password-fair>, C<password-good>, C<password-strong>, C<password-very-strong> — password-strength meter bands
+
 =head2 Chart slots (defaulted, override for chart-rich apps)
 
 Used by C<Selkie::Widget::Axis>, C<Selkie::Widget::Legend>, and the
@@ -199,6 +212,48 @@ has Selkie::Style $.tab-active is required;
 #| Inactive tabs in C<Selkie::Widget::TabBar>.
 has Selkie::Style $.tab-inactive is required;
 
+#|( Focused button / checkbox style. Defaults to C<tab-active> so
+    existing themes inherit an obvious active-control treatment. )
+has Selkie::Style $.control-focused = $!tab-active;
+
+#|( Text-selection and caret style. Defaults to a reverse-like style
+    based on focused input colors. )
+has Selkie::Style $.selection = Selkie::Style.new(
+    fg   => $!input-focused.bg // $!base.bg,
+    bg   => $!input-focused.fg // $!text-highlight.fg,
+    bold => $!input-focused.bold || $!text-highlight.bold,
+);
+
+#|( Modal and overlay title style. Defaults to focused border color. )
+has Selkie::Style $.overlay-title = $!border-focused;
+
+#|( Key label / command grouping style inside overlays. )
+has Selkie::Style $.overlay-key = $!text-highlight;
+
+#|( Full-screen dim plane behind modal content. )
+has Selkie::Style $.modal-backdrop = Selkie::Style.new(fg => 0x404040, bg => 0x000000);
+
+#|( Default transient toast style. )
+has Selkie::Style $.toast = $!tab-active;
+
+#|( Empty password-strength meter band. )
+has Selkie::Style $.password-empty = $!text-dim;
+
+#|( Weak password-strength meter band. )
+has Selkie::Style $.password-weak = Selkie::Style.new(fg => 0xE06060);
+
+#|( Fair password-strength meter band. )
+has Selkie::Style $.password-fair = Selkie::Style.new(fg => 0xE0A040);
+
+#|( Good password-strength meter band. )
+has Selkie::Style $.password-good = Selkie::Style.new(fg => 0xE0E040);
+
+#|( Strong password-strength meter band. )
+has Selkie::Style $.password-strong = Selkie::Style.new(fg => 0x80E060);
+
+#|( Very strong password-strength meter band. )
+has Selkie::Style $.password-very-strong = Selkie::Style.new(fg => 0x40E080);
+
 #|( Axis line and tick-mark style for chart widgets. Defaults to
     C<text-dim> so existing themes inherit a reasonable look without
     needing to define this slot. Override for a distinct chart axis
@@ -237,6 +292,40 @@ has Selkie::Style %.custom;
     isn't registered. Useful for app-specific categories of styling
     that don't fit the built-in slots. )
 method slot(Str:D $name --> Selkie::Style) {
+    given $name {
+        when 'base'              { return $!base }
+        when 'border'            { return $!border }
+        when 'border-focused'    { return $!border-focused }
+        when 'text'              { return $!text }
+        when 'text-dim'          { return $!text-dim }
+        when 'text-highlight'    { return $!text-highlight }
+        when 'input'             { return $!input }
+        when 'input-focused'     { return $!input-focused }
+        when 'input-placeholder' { return $!input-placeholder }
+        when 'scrollbar-track'   { return $!scrollbar-track }
+        when 'scrollbar-thumb'   { return $!scrollbar-thumb }
+        when 'divider'           { return $!divider }
+        when 'tab-active'        { return $!tab-active }
+        when 'tab-inactive'      { return $!tab-inactive }
+        when 'control-focused'   { return $!control-focused }
+        when 'selection'         { return $!selection }
+        when 'overlay-title'     { return $!overlay-title }
+        when 'overlay-key'       { return $!overlay-key }
+        when 'modal-backdrop'    { return $!modal-backdrop }
+        when 'toast'             { return $!toast }
+        when 'password-empty'    { return $!password-empty }
+        when 'password-weak'     { return $!password-weak }
+        when 'password-fair'     { return $!password-fair }
+        when 'password-good'     { return $!password-good }
+        when 'password-strong'   { return $!password-strong }
+        when 'password-very-strong' { return $!password-very-strong }
+        when 'graph-axis'        { return $!graph-axis }
+        when 'graph-axis-label'  { return $!graph-axis-label }
+        when 'graph-grid'        { return $!graph-grid }
+        when 'graph-line'        { return $!graph-line }
+        when 'graph-fill'        { return $!graph-fill }
+        when 'graph-legend-bg'   { return $!graph-legend-bg }
+    }
     %!custom{$name} // $!base;
 }
 
@@ -259,6 +348,18 @@ method default(--> Selkie::Theme) {
         divider           => Selkie::Style.new(fg => 0x3A3A5A, bg => 0x1A1A2E),
         tab-active        => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x7AA2F7, bold => True),
         tab-inactive      => Selkie::Style.new(fg => 0x8080A0, bg => 0x1A1A2E),
+        control-focused   => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True),
+        selection         => Selkie::Style.new(fg => 0x1A1A2E, bg => 0xFFFFFF),
+        overlay-title     => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E, bold => True),
+        overlay-key       => Selkie::Style.new(fg => 0xBB99FF, bg => 0x1A1A2E, bold => True),
+        modal-backdrop    => Selkie::Style.new(fg => 0x404040, bg => 0x000000),
+        toast             => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True),
+        password-empty    => Selkie::Style.new(fg => 0x404040),
+        password-weak     => Selkie::Style.new(fg => 0xE06060),
+        password-fair     => Selkie::Style.new(fg => 0xE0A040),
+        password-good     => Selkie::Style.new(fg => 0xE0E040),
+        password-strong   => Selkie::Style.new(fg => 0x80E060),
+        password-very-strong => Selkie::Style.new(fg => 0x40E080),
         graph-axis        => Selkie::Style.new(fg => 0x808098),
         graph-axis-label  => Selkie::Style.new(fg => 0x8080A0),
         graph-grid        => Selkie::Style.new(fg => 0x2A2A4A),

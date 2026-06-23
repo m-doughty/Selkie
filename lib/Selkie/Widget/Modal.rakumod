@@ -231,8 +231,9 @@ method !render-dim-background(UInt $rows, UInt $cols) {
     }
     return without $!bg-plane;
 
-    ncplane_set_bg_rgb($!bg-plane, 0x000000);
-    ncplane_set_fg_rgb($!bg-plane, 0x404040);
+    my $style = self.theme.modal-backdrop;
+    ncplane_set_bg_rgb($!bg-plane, $style.bg) if $style.bg.defined;
+    ncplane_set_fg_rgb($!bg-plane, $style.fg) if $style.fg.defined;
     ncplane_erase($!bg-plane);
 
     my $fill = ' ' x $cols;

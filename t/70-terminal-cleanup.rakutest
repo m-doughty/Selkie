@@ -3,7 +3,7 @@ use lib 'lib';
 
 use Selkie::App;
 
-plan 21;
+plan 22;
 
 # build-terminal-cleanup-sequence is the escape-sequence backstop
 # emitted at the end of Selkie::App.shutdown to defend against
@@ -65,6 +65,8 @@ like $seq, /"\e[?1049l"/, 'alternate screen exited (idempotent)';
 
 my $src-path = $?FILE.IO.parent.parent.add('lib/Selkie/App.rakumod');
 my $src = $src-path.slurp;
+my $lifecycle-src-path = $?FILE.IO.parent.parent.add('lib/Selkie/App/Internal/ScreenModalLifecycle.rakumod');
+my $lifecycle-src = $lifecycle-src-path.slurp;
 my $shutdown-body = ($src ~~ /'method shutdown()' \s* '{' (.*?) ^^ '}' /).[0].Str;
 ok $shutdown-body.defined && $shutdown-body.chars > 0,
     'shutdown method body extracted from source';
@@ -74,10 +76,13 @@ ok $shutdown-body.defined && $shutdown-body.chars > 0,
 # diagnostic logging instead of silently swallowing the exception. The
 # invariant remains: each throw-prone shutdown step is wrapped so a
 # failure doesn't strand the escape-sequence backstop below.
-like $shutdown-body, /'try-log(' <-[)]>* 'modal-destroy' <-[)]>* '$m.destroy'/,
+like $shutdown-body, /'!shutdown-screen-modal-lifecycle'/,
+    'shutdown delegates modal/screen teardown to the lifecycle helper';
+
+like $lifecycle-src, /'try-log(' <-[)]>* 'modal-destroy' <-[)]>* '$m.destroy'/,
     'modal-stack destroy is wrapped via !try-log';
 
-like $shutdown-body, /'try-log(' <-[)]>* 'screen-manager-destroy' <-[)]>* '$!screen-manager.destroy'/,
+like $lifecycle-src, /'try-log(' <-[)]>* 'screen-manager-destroy' <-[)]>* '$!screen-manager.destroy'/,
     'screen-manager.destroy is wrapped via !try-log';
 
 like $shutdown-body, /'try-log(' <-[)]>* 'notcurses-stop' <-[)]>* 'notcurses_stop'/,

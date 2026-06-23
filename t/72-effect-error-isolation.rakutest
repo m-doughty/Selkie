@@ -14,7 +14,7 @@ class W does Selkie::Widget {
     method render() { self.clear-dirty }
 }
 
-plan 4;
+plan 5;
 
 subtest "handler-thrown exception is isolated; loop survives" => {
     plan 2;
@@ -106,4 +106,26 @@ subtest "scalar effect payload throws with a helpful message" => {
         "scalar payload triggers a clear Associative-required error";
     like %caught<error>, /'Wrap it'/,
         "error message points at the fix";
+};
+
+subtest "unknown effect name is ignored without typecheck crash" => {
+    plan 2;
+    my $s = Selkie::Store.new;
+    $s.register-handler('emit-missing-effect', -> $store, %payload {
+        (('missing-fx' => { x => 1 }),);
+    });
+
+    lives-ok {
+        $s.dispatch('emit-missing-effect');
+        $s.tick;
+    }, "unknown effect does not throw out of tick";
+
+    my $seen = False;
+    $s.register-handler('after-missing-effect', -> $store, %payload {
+        $seen = True;
+        ();
+    });
+    $s.dispatch('after-missing-effect');
+    $s.tick;
+    ok $seen, "store still processes events after unknown effect";
 };

@@ -109,7 +109,6 @@ use Selkie::Widget::ListView;
 use Selkie::Widget::Text;
 use Selkie::Layout::VBox;
 use Selkie::Sizing;
-use Selkie::Style;
 use Selkie::Event;
 
 unit class Selkie::Widget::CommandPalette;
@@ -177,7 +176,7 @@ method build(
     $content.add: Selkie::Widget::Text.new(
         text   => ' Commands',
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x7AA2F7, bold => True),
+        theme-slot => 'overlay-title',
     );
 
     $!input = Selkie::Widget::TextInput.new(
@@ -192,7 +191,7 @@ method build(
     $content.add: Selkie::Widget::Text.new(
         text   => ' ↑↓: navigate   Enter: run   Esc: cancel',
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x666666, italic => True),
+        theme-slot => 'text-dim',
     );
 
     $!modal.set-content($content);

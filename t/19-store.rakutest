@@ -9,7 +9,7 @@ class TestWidget does Selkie::Widget {
     method render() { self.clear-dirty }
 }
 
-plan 29;
+plan 33;
 
 subtest "empty store" => {
     plan 2;
@@ -59,6 +59,89 @@ subtest "deep merge preserves existing keys" => {
     $s.tick;
     is $s.get-in('user', 'name'), 'Updated', "name updated";
     is $s.get-in('user', 'age'), 30, "age preserved";
+};
+
+subtest "db deep merge with empty hash preserves populated subtree" => {
+    plan 2;
+    my $s = Selkie::Store.new;
+    $s.assoc-in('ui', 'image-gen', value => %(
+        state    => 'sampling',
+        progress => %(value => 4, max => 10),
+    ));
+    $s.register-handler('clear', -> $store, %ev {
+        (db => { ui => { image-gen => %() } },);
+    });
+    $s.dispatch('clear');
+    $s.tick;
+    is $s.get-in('ui', 'image-gen')<state>, 'sampling',
+        "empty Hash merge does not clear existing keys";
+    is $s.get-in('ui', 'image-gen')<progress><value>, 4,
+        "nested keys are preserved too";
+};
+
+subtest "db-replace replaces subtree with exact value" => {
+    plan 3;
+    my $s = Selkie::Store.new;
+    $s.assoc-in('ui', 'image-gen', value => %(
+        state    => 'sampling',
+        progress => %(value => 4, max => 10),
+    ));
+    $s.assoc-in('ui', 'image-card-status', value => %(42 => %(state => 'generating')));
+    $s.register-handler('replace', -> $store, %ev {
+        (db-replace => { path => <ui image-gen>, value => %() },);
+    });
+    $s.dispatch('replace');
+    $s.tick;
+    my %slot = ($s.get-in('ui', 'image-gen') // %()).Hash;
+    is %slot.elems, 0, "subtree replaced with empty Hash";
+    nok %slot<state>:exists, "old scalar key removed";
+    is $s.get-in('ui', 'image-card-status')<42><state>, 'generating',
+        "sibling subtree preserved";
+};
+
+subtest "db-delete removes nested key and preserves siblings" => {
+    plan 3;
+    my $s = Selkie::Store.new;
+    $s.assoc-in('ui', 'image-gen', value => %(state => 'sampling'));
+    $s.assoc-in('ui', 'image-card-status', value => %(42 => %(state => 'generating')));
+    $s.register-handler('delete', -> $store, %ev {
+        (db-delete => { path => <ui image-gen> },);
+    });
+    $s.dispatch('delete');
+    $s.tick;
+    nok $s.get-in('ui', 'image-gen').defined, "target key deleted";
+    ok $s.get-in('ui').keys.grep('image-card-status').elems,
+        "sibling key still present";
+    is $s.get-in('ui', 'image-card-status')<42><state>, 'generating',
+        "sibling value preserved";
+};
+
+subtest "db-replace and db-delete notify path subscribers" => {
+    plan 4;
+    my $s = Selkie::Store.new;
+    my $w = TestWidget.new;
+    $s.assoc-in('ui', 'image-gen', value => %(state => 'sampling'));
+    $s.subscribe('image-gen-slot', ('ui', 'image-gen'), $w);
+    $w.clear-dirty;
+
+    $s.register-handler('replace', -> $store, %ev {
+        (db-replace => { path => <ui image-gen>, value => %() },);
+    });
+    $s.dispatch('replace');
+    $s.tick;
+    ok $w.is-dirty, "replace marks subscribed widget dirty";
+    is ($s.get-in('ui', 'image-gen') // %()).Hash.elems, 0,
+        "replacement applied before subscription fires";
+
+    $w.clear-dirty;
+    $s.register-handler('delete', -> $store, %ev {
+        (db-delete => { path => <ui image-gen> },);
+    });
+    $s.dispatch('delete');
+    $s.tick;
+    ok $w.is-dirty, "delete marks subscribed widget dirty";
+    nok $s.get-in('ui', 'image-gen').defined,
+        "delete applied before subscription fires";
 };
 
 subtest "event chaining via :dispatch fx" => {

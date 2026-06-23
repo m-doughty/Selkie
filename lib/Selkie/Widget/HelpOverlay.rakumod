@@ -56,7 +56,6 @@ use Selkie::Widget::Button;
 use Selkie::Layout::VBox;
 use Selkie::Layout::HBox;
 use Selkie::Sizing;
-use Selkie::Style;
 
 #| App reference. Untyped so snapshot-test stubs can stand in.
 has $.app is required;
@@ -93,7 +92,7 @@ method build(--> Selkie::Widget::Modal) {
     $body.add: Selkie::Widget::Text.new(
         text   => ' Keyboard shortcuts',
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x7AA2F7, bold => True),
+        theme-slot => 'overlay-title',
     );
     $body.add: Selkie::Widget::Text.new(text => '', sizing => Sizing.fixed(1));
 
@@ -102,14 +101,14 @@ method build(--> Selkie::Widget::Modal) {
         $body.add: Selkie::Widget::Text.new(
             text   => '  (no documented keybinds in this context)',
             sizing => Sizing.fixed(1),
-            style  => Selkie::Style.new(fg => 0x808090, italic => True),
+            theme-slot => 'text-dim',
         );
     } else {
         for @groups -> %g {
             $body.add: Selkie::Widget::Text.new(
                 text   => " {%g<title>}",
                 sizing => Sizing.fixed(1),
-                style  => Selkie::Style.new(fg => 0xBB99FF, bold => True),
+                theme-slot => 'overlay-key',
             );
             for %g<binds>.list -> %b {
                 $body.add: Selkie::Widget::Text.new(

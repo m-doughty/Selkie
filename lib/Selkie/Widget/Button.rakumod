@@ -143,10 +143,7 @@ method render() {
     my UInt $w = self.cols;
 
     if $!focused {
-        # Highlighted: bright text on contrasting bg with brackets
-        ncplane_set_fg_rgb(self.plane, 0xFFFFFF);
-        ncplane_set_bg_rgb(self.plane, 0x4A4A8A);
-        ncplane_set_styles(self.plane, NCSTYLE_BOLD);
+        self.apply-style(self.theme.control-focused);
         my $display = "[ {$!label} ]";
         my $pad = ($w - $display.chars) max 0;
         my $left = $pad div 2;

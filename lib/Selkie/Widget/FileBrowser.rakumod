@@ -78,7 +78,6 @@ use Selkie::Widget::TextInput;
 use Selkie::Widget::Text;
 use Selkie::Layout::VBox;
 use Selkie::Sizing;
-use Selkie::Style;
 
 unit class Selkie::Widget::FileBrowser;
 
@@ -119,7 +118,7 @@ method build(
     $content.add: Selkie::Widget::Text.new(
         text   => 'Select a file',
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x7AA2F7, bold => True),
+        theme-slot => 'overlay-title',
     );
 
     $!path-input = Selkie::Widget::TextInput.new(sizing => Sizing.fixed(1));
@@ -131,7 +130,7 @@ method build(
     $content.add: Selkie::Widget::Text.new(
         text   => 'Tab: complete · Enter: select · Esc: cancel',
         sizing => Sizing.fixed(1),
-        style  => Selkie::Style.new(fg => 0x606080),
+        theme-slot => 'text-dim',
     );
 
     $!modal.set-content($content);

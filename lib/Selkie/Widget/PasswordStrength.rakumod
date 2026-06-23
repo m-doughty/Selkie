@@ -41,11 +41,14 @@ meant to give users directional feedback while they type.
 
 =head2 Levels
 
-=item B<weak>        (score < 20)  — red
-=item B<fair>        (score < 40)  — orange
-=item B<good>        (score < 60)  — yellow
-=item B<strong>      (score < 80)  — light green
-=item B<very strong> (score >= 80) — green
+=item B<weak>        (score < 20)  — C<password-weak> theme slot
+=item B<fair>        (score < 40)  — C<password-fair> theme slot
+=item B<good>        (score < 60)  — C<password-good> theme slot
+=item B<strong>      (score < 80)  — C<password-strong> theme slot
+=item B<very strong> (score >= 80) — C<password-very-strong> theme slot
+
+An empty password uses C<password-empty>. The unfilled part of the
+bar uses C<text-dim>.
 
 =head2 Score formula
 
@@ -78,15 +81,15 @@ has Bool $.show-label = True;
 
 has UInt $!score = 0;
 has Str $!label = '';
-has UInt $!colour = 0x606060;
+has Str $!level-slot = 'password-empty';
 
 my constant @LEVELS =
-    { threshold =>   0, label => '',            colour => 0x404040 },
-    { threshold =>   1, label => 'weak',        colour => 0xE06060 },
-    { threshold =>  20, label => 'fair',        colour => 0xE0A040 },
-    { threshold =>  40, label => 'good',        colour => 0xE0E040 },
-    { threshold =>  60, label => 'strong',      colour => 0x80E060 },
-    { threshold =>  80, label => 'very strong', colour => 0x40E080 },
+    { threshold =>   0, label => '',            slot => 'password-empty' },
+    { threshold =>   1, label => 'weak',        slot => 'password-weak' },
+    { threshold =>  20, label => 'fair',        slot => 'password-fair' },
+    { threshold =>  40, label => 'good',        slot => 'password-good' },
+    { threshold =>  60, label => 'strong',      slot => 'password-strong' },
+    { threshold =>  80, label => 'very strong', slot => 'password-very-strong' },
 ;
 
 #| Constructor. Defaults C<focusable> to False (the meter is purely
@@ -111,7 +114,7 @@ method !update(Str $text) {
     $!score = score-password($text);
     my %lvl = level-for($!score);
     $!label = %lvl<label>;
-    $!colour = %lvl<colour>;
+    $!level-slot = %lvl<slot>;
     self.mark-dirty;
 }
 
@@ -136,20 +139,21 @@ method render() {
     my UInt $bar-width = ($cols - $suffix.chars) max 1;
     my UInt $filled = ($!score * $bar-width / 100).floor.UInt min $bar-width;
 
-    self.apply-style(Selkie::Style.new(fg => $!colour));
+    my $level-style = self.theme.slot($!level-slot);
+    self.apply-style($level-style);
     for ^$filled -> $x {
         ncplane_putstr_yx(self.plane, 0, $x, '█');
     }
 
     # Unfilled portion — dim.
-    self.apply-style(Selkie::Style.new(fg => 0x303030));
+    self.apply-style(self.theme.text-dim);
     for $filled ..^ $bar-width -> $x {
         ncplane_putstr_yx(self.plane, 0, $x, '░');
     }
 
-    # Label (if any) in the level colour.
+    # Label (if any) in the level style.
     if $suffix.chars {
-        self.apply-style(Selkie::Style.new(fg => $!colour, bold => True));
+        self.apply-style($level-style.merge(Selkie::Style.new(bold => True)));
         ncplane_putstr_yx(self.plane, 0, $bar-width, $suffix);
     }
 

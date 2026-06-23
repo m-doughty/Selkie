@@ -42,7 +42,7 @@ Selkie's store is inspired by [re-frame](https://github.com/day8/re-frame) — o
     state       → subscriptions notify widgets
     widgets     → re-render
 
-Handlers are **pure functions**. Given a store and event payload, they return a list of effects. Effects are where side effects live — built-in ones (`db`, `dispatch`, `async`) cover most needs; you can register your own with `register-fx`.
+Handlers are **pure functions**. Given a store and event payload, they return a list of effects. Effects are where side effects live — built-in ones (`db`, `db-replace`, `db-delete`, `dispatch`, `async`) cover most needs; you can register your own with `register-fx`.
 
 Why?
 ----
@@ -105,6 +105,23 @@ $store.register-handler('user/logged-in', -> $st, %ev {
 });
 ```
 
+Replacing or deleting a subtree
+-------------------------------
+
+`db` is a deep-merge effect. Use `db-replace` when you need an exact replacement, including replacing a populated Hash with an empty Hash:
+
+```raku
+$store.register-handler('image-gen/clear', -> $st, %ev {
+    (db-delete => { path => <ui image-gen> },);
+});
+
+$store.register-handler('filters/reset', -> $st, %ev {
+    (db-replace => { path => <ui filters>, value => %() },);
+});
+```
+
+Both effects notify subscriptions watching the target path or overlapping ancestor/descendant paths.
+
 Async work
 ----------
 
@@ -166,7 +183,11 @@ Handlers return effects rather than mutating state directly. Each effect is a `P
 Built-in effects
 ----------------
 
-  * `db => { ... } ` — deep-merge into the state tree. Nested hashes are merged recursively; non-hash values are set directly. This is the workhorse effect — most handlers return one.
+  * `db => { ... } ` — deep-merge into the state tree. Nested hashes are merged recursively; non-hash values are set directly. This is the workhorse effect — most handlers return one. An empty Hash merged into a populated Hash is a no-op because there are no keys to merge; use `db-replace` or `db-delete` when you need to clear a subtree.
+
+  * `db-replace => { path => <ui filters>, value => %() } ` — replace the value at `path` exactly, auto-creating intermediate Hashes like `assoc-in`. Use this when the new value must replace the old subtree rather than merge into it.
+
+  * `db-delete => { path => <ui image-gen> } ` — delete the key at `path`. Missing paths are ignored. Use this to represent absence rather than storing a sentinel such as `Nil`.
 
   * `dispatch => { event => 'name', ...payload } ` — enqueue another event. Processed in the same tick.
 

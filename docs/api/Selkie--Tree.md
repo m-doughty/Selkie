@@ -65,6 +65,16 @@ sub current-active-modal() returns Mu
 
 The topmost open modal widget, or Nil if no modal is open.
 
+### sub widget-occluded-by-active-modal
+
+```raku
+sub widget-occluded-by-active-modal(
+    Mu $widget
+) returns Bool
+```
+
+True when `$widget` is outside the active modal tree and therefore should suppress out-of-band painting such as sprixels. Widgets inside the active modal, including descendants of its content tree, are not occluded.
+
 ### sub mark-widgets-in-rect-dirty
 
 ```raku

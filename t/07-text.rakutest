@@ -3,8 +3,9 @@ use lib 'lib';
 
 use Selkie::Widget::Text;
 use Selkie::Sizing;
+use Selkie::Style;
 
-plan 12;
+plan 13;
 
 subtest "construction defaults" => {
     plan 2;
@@ -17,6 +18,18 @@ subtest "construction with text" => {
     plan 1;
     my $t = Selkie::Widget::Text.new(text => 'hello');
     is $t.text, 'hello', "text set at construction";
+};
+
+subtest "theme-slot can be set at construction and changed later" => {
+    plan 4;
+    my $t = Selkie::Widget::Text.new(text => 'heading', theme-slot => 'overlay-title');
+    is $t.theme-slot, 'overlay-title', "theme-slot set at construction";
+    $t.clear-dirty;
+    $t.set-theme-slot('text-dim');
+    is $t.theme-slot, 'text-dim', "theme-slot changed";
+    ok $t.is-dirty, "changing theme-slot marks dirty";
+    $t.set-style(Selkie::Style.new(fg => 0x123456));
+    ok $t.style.defined, "explicit style still accepted";
 };
 
 subtest "set-text updates text and marks dirty" => {

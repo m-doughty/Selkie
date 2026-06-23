@@ -480,7 +480,7 @@ method set-viewport(:$abs-y! is raw, :$abs-x! is raw, UInt :$rows!, UInt :$cols!
     # one-frame stale position.
     CATCH {
         default {
-            note "Selkie::Widget.set-viewport: corruption escaped gate ({.message}); skipping frame";
+            emit-diagnostic("Selkie::Widget.set-viewport: corruption escaped gate ({.message}); skipping frame");
             return;
         }
     }
@@ -517,20 +517,14 @@ method set-viewport(:$abs-y! is raw, :$abs-x! is raw, UInt :$rows!, UInt :$cols!
     #    Nil when it doesn't or when the value is too corrupt to
     #    introspect.
     #
-    # When safe-coord rejects either coord, we emit a structured
-    # diagnostic via `!corruption-note` and skip the update. The
-    # parent layout re-passes coords every frame, and most spesh
-    # corruption is local to a hot frame — clean values usually
-    # arrive on the next render. The diagnostic captures both
-    # coords' bit widths plus the parent's coord widths so a
-    # multi-occurrence trace can distinguish single-event from
-    # accumulator from cascade — the data we need to chase the
-    # arithmetic site upstream of the gate (see the v1-blocker
-    # entry in TODO/Selkie.md for the standalone-repro plan).
+    # When safe-coord rejects either coord, we emit an opt-in
+    # diagnostic and skip the update. See docs/Selkie/
+    # moarvm-spesh-workaround.md in the workspace cabinet for the
+    # evidence trail and upstream-repro checklist.
     my $safe-y = safe-coord($abs-y);
     my $safe-x = safe-coord($abs-x);
     unless $safe-y.defined && $safe-x.defined {
-        note self!corruption-note($abs-y, $abs-x);
+        emit-diagnostic(self!corruption-note($abs-y, $abs-x));
         return;
     }
 
@@ -627,6 +621,17 @@ sub coord-bit-width(Int $n --> Int) {
     my $d := nqp::decont($n);
     return 0 unless nqp::isbig_I($d);
     nqp::chars(nqp::base_I($d, 2));
+}
+
+sub emit-diagnostic(Str:D $line --> Nil) {
+    my $path = %*ENV<SELKIE_DIAGNOSTIC_LOG> // %*ENV<SELKIE_WARN_LOG>;
+    if $path.defined && $path.Str.trim.chars {
+        try spurt $path.Str, "$line\n", :append;
+        return;
+    }
+
+    my $stderr = %*ENV<SELKIE_DIAGNOSTICS_STDERR>;
+    note $line if $stderr.defined && $stderr.Str.trim ne '' && $stderr ne '0';
 }
 
 #|( The effective theme for this widget. Walks up the parent chain until
