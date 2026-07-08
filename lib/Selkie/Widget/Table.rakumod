@@ -55,7 +55,38 @@ By default, sort comparison uses C<cmp> on the raw hash value. Pass
 C<&sort-key> on the column for a custom comparator key (e.g. to sort
 by length, by a derived property, etc).
 
+=head2 Per-row styling
+
+Pass C<row-style> at construction (or call C<set-row-style> later) to
+color rows by their data — status columns, error highlighting, dimmed
+archive entries. The callback receives the row hash and returns a
+L<Selkie::Style> to overlay, or C<Nil> for the theme default. The
+override is merged over the row's base style with
+C<Selkie::Style.merge>: override colors win, style flags OR. The cursor
+row keeps its highlight flags, so a red error row under the cursor
+stays red and gains the highlight's bold.
+
 =head1 EXAMPLES
+
+=head2 Styling rows by state
+
+Render failed jobs red and completed ones dimmed, leaving everything
+else on the theme default:
+
+=begin code :lang<raku>
+
+my $err = Selkie::Style.new(fg => 0xF38BA8, bold => True);
+my $dim = Selkie::Style.new(fg => 0x6C7086);
+
+$table.set-row-style(-> %row {
+    given %row<state> {
+        when 'error' { $err }
+        when 'done'  { $dim }
+        default      { Nil }
+    }
+});
+
+=end code
 
 =head2 Custom cell rendering
 
@@ -156,6 +187,13 @@ has UInt $!cursor = 0;
 has UInt $!scroll-offset = 0;
 has Bool $.show-scrollbar = True;
 
+#|( Optional per-row style callback: C<-> %row { Selkie::Style or Nil }>.
+    Called once per visible row at render time with the row hash; a
+    defined result is merged over the row's base style (cursor
+    highlight or theme text) via C<Selkie::Style.merge> — override
+    colors win, style flags OR. Return C<Nil> for theme defaults. )
+has &.row-style;
+
 # Sort state
 has Str $!sort-column;              # name of currently-sorted column, or Nil
 has Str $!sort-direction = 'asc';   # 'asc' or 'desc'
@@ -231,6 +269,14 @@ method on-select(--> Supply) { $!select-supplier.Supply }
 
 #| Supply emitting the cursor row index when the user hits Enter.
 method on-activate(--> Supply) { $!activate-supplier.Supply }
+
+#|( Set or replace the per-row style callback (see C<row-style>).
+    Pass a C<Callable> taking the row hash and returning a
+    C<Selkie::Style> to overlay, or C<Nil> for theme defaults. )
+method set-row-style(&cb --> Nil) {
+    &!row-style = &cb;
+    self.mark-dirty;
+}
 
 #|( Fetch the row (hash) at a position in the current view. Honors the
     current sort. Returns C<Nil> if out of range. )
@@ -491,25 +537,46 @@ method !render-header(@widths) {
     }
 }
 
+#|( Resolve the final style for a row: the base (cursor highlight for
+    the cursor row, theme text otherwise, both over the theme base
+    background) merged with the C<row-style> callback's result when one
+    is set and returns a defined C<Selkie::Style>. Override colors win;
+    style flags OR — an error-red row under the cursor keeps its red
+    foreground and additionally gains the highlight's flags. Public so
+    style resolution is testable without a live notcurses plane. )
+method effective-row-style(%row, Bool :$is-cursor = False --> Selkie::Style) {
+    my $src = $is-cursor ?? self.theme.text-highlight !! self.theme.text;
+    # Non-cursor rows historically render with no style flags (only
+    # the fg color of theme.text); keep that so themes with a bold
+    # text-highlight don't suddenly embolden the whole body.
+    my %cursor-flags = $is-cursor
+        ?? (bold          => $src.bold,
+            italic        => $src.italic,
+            underline     => $src.underline,
+            strikethrough => $src.strikethrough)
+        !! ();
+    my $base = Selkie::Style.new(
+        fg => $src.fg,
+        bg => self.theme.base.bg,
+        |%cursor-flags,
+    );
+    with &!row-style {
+        my $override = &!row-style(%row);
+        return $base.merge($override) if $override ~~ Selkie::Style:D;
+    }
+    $base;
+}
+
 method !render-row(UInt $screen-row, %row, @widths, Bool :$is-cursor) {
-    my $base = self.theme.text;
-    my $hl   = self.theme.text-highlight;
-    my $bg   = self.theme.base;
+    my $style = self.effective-row-style(%row, :$is-cursor);
+    ncplane_set_fg_rgb(self.plane, $style.fg) if $style.fg.defined;
+    ncplane_set_bg_rgb(self.plane, $style.bg) if $style.bg.defined;
+    ncplane_set_styles(self.plane, $style.styles);
 
     my UInt $x = 0;
     for @!columns.kv -> $i, $col {
         my UInt $w = @widths[$i];
         next unless $w > 0;
-
-        if $is-cursor {
-            ncplane_set_fg_rgb(self.plane, $hl.fg) if $hl.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $bg.bg) if $bg.bg.defined;
-            ncplane_set_styles(self.plane, $hl.styles);
-        } else {
-            ncplane_set_fg_rgb(self.plane, $base.fg) if $base.fg.defined;
-            ncplane_set_bg_rgb(self.plane, $bg.bg) if $bg.bg.defined;
-            ncplane_set_styles(self.plane, 0);
-        }
 
         my $raw = %row{$col.name};
         my $cell = do with $col.render {

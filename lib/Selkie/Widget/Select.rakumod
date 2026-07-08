@@ -27,8 +27,13 @@ $select.on-change.tap: -> UInt $idx {
 
 A single-line control showing the currently selected value with a
 C<▼> marker. C<Enter> or C<Space> opens a dropdown list as a child
-plane rendered on top of the surrounding layout. Esc cancels; Enter
-commits the highlighted option.
+plane rendered on top of the surrounding layout. The dropdown opens
+below the control when it fits, flips above when bottom-screen space is
+tighter, and caps its visible rows to the terminal so long lists remain
+scrollable. User activation is debounced by default so duplicate
+terminal press events from one physical click do not open and
+immediately close the menu. Esc cancels; Enter commits the highlighted
+option.
 
 While open, the Select acts as a local focus trap — arrow keys and
 Enter navigate the dropdown, not the surrounding app. Losing focus
@@ -76,6 +81,7 @@ use Selkie::Widget;
 use Selkie::Widget::FocusableByDefault;
 use Selkie::Style;
 use Selkie::Event;
+use Selkie::EffectiveBounds;
 
 unit class Selkie::Widget::Select does Selkie::Widget does Selkie::Widget::FocusableByDefault;
 
@@ -85,15 +91,19 @@ has UInt $!cursor = 0;
 has UInt $!scroll-offset = 0;
 has Str $.placeholder is rw = '';
 has UInt $.max-visible = 8;
+has UInt $.debounce-ms = 120;
 has Bool $!open = False;
 has Bool $!focused = False;
 has NcplaneHandle $!dropdown-plane;
 has Supplier $!change-supplier = Supplier.new;
+has Instant $!last-mouse-toggle;
+has Instant $!last-mouse-commit;
+has Instant $!last-key-activation;
 
 
 submethod TWEAK() {
     # Click on the closed-display row (y == abs-y) toggles the dropdown.
-    # Click on a dropdown row (y > abs-y) when open commits that item.
+    # Click on a dropdown row when open commits that item.
     # Clicks elsewhere close the dropdown — the contains-point override
     # extends our hit-test rect to cover the dropdown so they reach us.
     self.on-click: -> $ev {
@@ -101,20 +111,131 @@ submethod TWEAK() {
         my $col = $ev.x - self.abs-x;
         if $col >= 0 {
             if $row == 0 {
-                $!open ?? self!close-dropdown !! self.open;
-            } elsif $!open && $row >= 1 {
-                my $idx = $!scroll-offset + ($row - 1).UInt;
-                if @!items && $idx < @!items.elems {
-                    $!cursor = $idx;
-                    if $idx != $!selected {
-                        $!selected = $idx;
-                        $!change-supplier.emit($!selected);
+                self!toggle-dropdown-from-mouse;
+            } elsif $!open {
+                my $dropdown-row = self!dropdown-row-at($ev.y);
+                if $dropdown-row.defined {
+                    my $idx = $!scroll-offset + $dropdown-row.UInt;
+                    if @!items && $idx < @!items.elems {
+                        self!commit-index-from-mouse($idx.UInt);
                     }
+                } else {
                     self!close-dropdown;
                 }
+            } else {
+                self!close-dropdown;
             }
+        } elsif $!open {
+            self!close-dropdown;
         }
     };
+}
+
+method !dropdown-row-at(Int $screen-y --> Int) {
+    my %layout = self!dropdown-layout;
+    my UInt $h = %layout<height>.UInt;
+    return Int unless $h;
+    my Int $top = %layout<abs-y>.Int;
+    my Int $row = $screen-y - $top;
+    ($row >= 0 && $row < $h) ?? $row !! Int;
+}
+
+method !allow-user-activation(Instant $last --> Bool) {
+    return True unless $!debounce-ms > 0 && $last.defined;
+    (now - $last) * 1000 >= $!debounce-ms;
+}
+
+method !toggle-dropdown-from-mouse(--> Nil) {
+    return unless self!allow-user-activation($!last-mouse-toggle);
+    $!last-mouse-toggle = now;
+    $!open ?? self!close-dropdown !! self.open;
+}
+
+method !commit-index-from-mouse(UInt:D $idx --> Nil) {
+    return unless self!allow-user-activation($!last-mouse-commit);
+    $!last-mouse-commit = now;
+    self!commit-index($idx);
+}
+
+method !open-from-key(--> Nil) {
+    return unless self!allow-user-activation($!last-key-activation);
+    self.open;
+    $!last-key-activation = now;
+}
+
+method !commit-cursor-from-key(--> Nil) {
+    return unless self!allow-user-activation($!last-key-activation);
+    $!last-key-activation = now;
+    self!commit-index($!cursor);
+}
+
+method !commit-index(UInt:D $idx --> Nil) {
+    return unless @!items && $idx < @!items.elems;
+    $!cursor = $idx;
+    if $idx != $!selected {
+        $!selected = $idx;
+        $!change-supplier.emit($!selected);
+    }
+    self!close-dropdown;
+}
+
+method !dropdown-layout(--> Hash) {
+    my UInt $wanted = self!preferred-dropdown-height;
+    return %(height => 0, y-offset => 1, abs-y => self.abs-y + 1, opens-up => False)
+        unless $wanted;
+
+    my %viewport = self!dropdown-viewport;
+    my Int $below = (%viewport<bottom> - (self.abs-y + 1)) max 0;
+    my Int $above = (self.abs-y - %viewport<top>) max 0;
+
+    my Bool $opens-up = $below < $wanted && $above > $below;
+    my Int $space = $opens-up ?? $above !! $below;
+    my UInt $height = ($wanted min ($space max 0)).UInt;
+    my Int $y-offset = $opens-up ?? -$height.Int !! 1;
+
+    %(height => $height, y-offset => $y-offset,
+      abs-y => self.abs-y + $y-offset, opens-up => $opens-up);
+}
+
+method !dropdown-viewport(--> Hash) {
+    my ($vp-rows, $vp-cols) = terminal-viewport();
+    # Select's menu is an overlay plane. Ordinary layout containers do
+    # not clip child planes in notcurses, so bounding the menu to every
+    # ancestor makes selects inside one-row/two-row form cells render a
+    # one-line "dropdown" (often only the blank sentinel option). Keep
+    # the overlay within the screen; let it escape local layout cells.
+    %(
+        top    => 0,
+        left   => 0,
+        bottom => $vp-rows.Int max 0,
+        right  => $vp-cols.Int max 0,
+    );
+}
+
+method !preferred-dropdown-height(--> UInt) {
+    return 0 unless @!items.elems;
+    my UInt $limit = $!max-visible max 1;
+    (@!items.elems min $limit).UInt;
+}
+
+method !dropdown-height(--> UInt) {
+    self!dropdown-layout<height>.UInt;
+}
+
+method !ensure-cursor-visible() {
+    my UInt $vh = self!dropdown-height;
+    return unless $vh;
+    if $!cursor < $!scroll-offset {
+        $!scroll-offset = $!cursor;
+    } elsif $!cursor >= $!scroll-offset + $vh {
+        $!scroll-offset = $!cursor - $vh + 1;
+    }
+}
+
+method !max-offset(--> UInt) {
+    my UInt $vh = self!dropdown-height;
+    return 0 unless $vh;
+    @!items.elems > $vh ?? @!items.elems - $vh !! 0;
 }
 
 #|( When the dropdown is open, claim overlay rights for the
@@ -128,10 +249,12 @@ submethod TWEAK() {
     any other 1-row widget. )
 method claims-overlay-at(Int $y, Int $x --> Bool) {
     return False unless $!open;
-    my $h = 1 + self!dropdown-height;
+    my %layout = self!dropdown-layout;
+    my UInt $h = %layout<height>.UInt;
     my $w = self.viewport-cols || self.cols;
     return False if $h <= 0 || $w <= 0;
-    $y >= self.abs-y && $y < self.abs-y + $h
+    my Int $top = %layout<abs-y>.Int;
+    $y >= $top && $y < $top + $h
       && $x >= self.abs-x && $x < self.abs-x + $w;
 }
 
@@ -222,6 +345,7 @@ method open() {
     return unless @!items;
     return if $!open;
     $!open = True;
+    $!last-key-activation = Instant;
     $!cursor = $!selected;
     $!scroll-offset = 0;
     self!ensure-cursor-visible;
@@ -243,24 +367,6 @@ method !close-dropdown() {
         $!dropdown-plane = NcplaneHandle;
     }
     self.mark-dirty;
-}
-
-method !dropdown-height(--> UInt) {
-    @!items.elems min $!max-visible;
-}
-
-method !ensure-cursor-visible() {
-    my UInt $vh = self!dropdown-height;
-    if $!cursor < $!scroll-offset {
-        $!scroll-offset = $!cursor;
-    } elsif $!cursor >= $!scroll-offset + $vh {
-        $!scroll-offset = $!cursor - $vh + 1;
-    }
-}
-
-method !max-offset(--> UInt) {
-    my UInt $vh = self!dropdown-height;
-    @!items.elems > $vh ?? @!items.elems - $vh !! 0;
 }
 
 method render() {
@@ -290,19 +396,31 @@ method !render-dropdown() {
     return without self.plane;
     return unless @!items;
 
-    my UInt $dh = self!dropdown-height;
+    my %layout = self!dropdown-layout;
+    my UInt $dh = %layout<height>.UInt;
+    unless $dh {
+        if $!dropdown-plane {
+            ncplane_destroy($!dropdown-plane);
+            $!dropdown-plane = NcplaneHandle;
+        }
+        return;
+    }
+    my Int $dy = %layout<y-offset>.Int;
     my UInt $dw = self.cols;
 
-    # Create or resize dropdown plane (child of our plane, positioned below)
+    # Create or resize dropdown plane. It is usually below the select
+    # row (y=1), but moves above with a negative y offset when bottom
+    # terminal space is tighter.
     if $!dropdown-plane {
-        ncplane_move_yx($!dropdown-plane, 1, 0);
+        ncplane_move_yx($!dropdown-plane, $dy, 0);
         ncplane_resize_simple($!dropdown-plane, $dh, $dw);
     } else {
-        my $opts = NcplaneOptions.new(y => 1, x => 0, rows => $dh, cols => $dw);
+        my $opts = NcplaneOptions.new(y => $dy, x => 0, rows => $dh, cols => $dw);
         $!dropdown-plane = ncplane_create(self.plane, $opts);
     }
     return without $!dropdown-plane;
 
+    self.raise-active-overlay;
     ncplane_erase($!dropdown-plane);
 
     # Ensure scroll bounds
@@ -311,21 +429,19 @@ method !render-dropdown() {
 
     # Theme the dropdown plane's base cell so unwritten regions
     # (right-edge padding past the longest item, etc.) carry the
-    # input bg rather than the terminal default. The plane was
+    # dropdown surface rather than the terminal default. The plane was
     # raw-created via ncplane_create above and so misses the
     # init-plane → !sync-plane-base hook every other widget gets.
-    my $base    = self.theme.base;
-    my $input   = self.theme.input;
-    my $normal-bg = $input.bg // $base.bg;
-    if $normal-bg.defined {
+    my $surface = self.theme.base.merge(self.theme.dropdown);
+    if $surface.bg.defined || $surface.fg.defined {
         my uint64 $base-channels = 0;
-        ncchannels_set_fg_rgb($base-channels, $base.fg) if $base.fg.defined;
-        ncchannels_set_bg_rgb($base-channels, $normal-bg);
+        ncchannels_set_fg_rgb($base-channels, $surface.fg) if $surface.fg.defined;
+        ncchannels_set_bg_rgb($base-channels, $surface.bg) if $surface.bg.defined;
         ncplane_set_base($!dropdown-plane, ' ', 0, $base-channels);
     }
 
-    my $normal    = self.theme.input;
-    my $highlight = self.theme.text-highlight;
+    my $normal    = $surface;
+    my $highlight = $surface.merge(self.theme.dropdown-highlight);
 
     for ^$dh -> $row {
         my UInt $idx = $!scroll-offset + $row;
@@ -340,17 +456,25 @@ method !render-dropdown() {
         $text = $text ~ (' ' x (($dw - $text.chars) max 0));
 
         if $is-cursor {
+            ncplane_set_styles($!dropdown-plane, $highlight.styles);
             ncplane_set_fg_rgb($!dropdown-plane, $highlight.fg) if $highlight.fg.defined;
             ncplane_set_bg_rgb($!dropdown-plane, $highlight.bg) if $highlight.bg.defined;
-            ncplane_set_styles($!dropdown-plane, $highlight.styles);
         } else {
+            ncplane_set_styles($!dropdown-plane, $normal.styles);
             ncplane_set_fg_rgb($!dropdown-plane, $normal.fg) if $normal.fg.defined;
             ncplane_set_bg_rgb($!dropdown-plane, $normal.bg) if $normal.bg.defined;
-            ncplane_set_styles($!dropdown-plane, $normal.styles);
         }
 
         ncplane_putstr_yx($!dropdown-plane, $row, 0, $text);
     }
+}
+
+#| Raise the open dropdown above later sibling/content planes. Select's
+#| dropdown intentionally escapes ordinary layout cells, so the app
+#| render loop calls this after the normal widget tree has rendered.
+method raise-active-overlay() {
+    return unless $!open && $!dropdown-plane;
+    ncplane_move_top($!dropdown-plane);
 }
 
 method handle-event(Selkie::Event $ev --> Bool) {
@@ -396,7 +520,7 @@ method handle-event(Selkie::Event $ev --> Bool) {
 method !handle-closed-event(Selkie::Event $ev --> Bool) {
     given $ev.id {
         when NCKEY_ENTER | NCKEY_SPACE {
-            self.open;
+            self!open-from-key;
             return True;
         }
     }
@@ -440,11 +564,7 @@ method !handle-open-event(Selkie::Event $ev --> Bool) {
             return True;
         }
         when NCKEY_ENTER | NCKEY_SPACE {
-            if $!cursor != $!selected {
-                $!selected = $!cursor;
-                $!change-supplier.emit($!selected);
-            }
-            self!close-dropdown;
+            self!commit-cursor-from-key;
             return True;
         }
         when NCKEY_ESC {

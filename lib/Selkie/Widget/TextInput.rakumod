@@ -60,6 +60,53 @@ not own the system clipboard, so apps wire OSC 52 / notcurses paste-buffer
 in their handlers. Backspace and Delete delete an active selection if
 present; typing replaces it.
 
+=head2 Decorations: highlight spans and ghost suggestions
+
+Two optional pull-based hooks let an app decorate the input without
+ever desyncing from the buffer:
+
+=item C<highlight-provider> — C<Callable(Str $buffer)> returning a
+list of L<Selkie::Widget::TextInput::HighlightSpan> (half-open char
+ranges + styles). Each range is repainted over the base text during
+render, clipped to the visible window. Span styles merge onto the
+input's own style, so fg-only spans keep the field background.
+
+=item C<suggest-provider> — C<Callable(Str $buffer, UInt $cursor --> Str)>
+returning a completion tail to paint after end-of-buffer in the
+C<ghost-style> (falling back to the theme's C<input-ghost> slot),
+fish-shell style. Only consulted while focused with the caret at the
+end of the buffer. The ghost is display-only; pressing Right arrow at
+end-of-buffer accepts it via C<insert-text>, emitting C<on-change>
+exactly once. Right anywhere else keeps its normal cursor-move
+behavior.
+
+Both hooks are called during C<render> — they must be pure and cheap
+(memoise on the buffer string if not). Exceptions they throw are not
+caught. Because the widget pulls rather than being pushed, the
+decorations survive C<set-text-silent> store-syncs, and external state
+changes (say, a new list of valid tokens) take effect by simply
+marking the input dirty — e.g. by subscribing the input widget to the
+relevant store path. Both hooks are ignored while C<mask-char> is set:
+masked inputs expose no content semantics.
+
+=begin code :lang<raku>
+
+use Selkie::Widget::TextInput::HighlightSpan;
+
+$input.highlight-provider = -> Str $buf {
+    known-tokens($buf).map: -> $t {
+        Selkie::Widget::TextInput::HighlightSpan.new(
+            start => $t<from>, end => $t<to>,
+            style => Selkie::Style.new(fg => $t<ok> ?? 0x80E060 !! 0xE06060),
+        )
+    }
+};
+$input.suggest-provider = -> Str $buf, UInt $ {
+    best-completion-tail($buf) // ''
+};
+
+=end code
+
 =head2 Modifier bubbling
 
 Modified keys (Ctrl, Alt, Super) bubble past the input so global
@@ -156,6 +203,32 @@ has Int $!sel-anchor = -1;
 
 has Str $.placeholder is rw = '';
 has Str $.mask-char;
+
+#|( Optional pull-based highlight hook: a C<Callable(Str $buffer)>
+    returning a list of C<Selkie::Widget::TextInput::HighlightSpan>.
+    Consulted on every C<render>, so it must be pure and cheap —
+    memoise on the buffer string if the computation is nontrivial.
+    Because decorations are pulled at paint time they can never go
+    stale against the buffer, including after C<set-text-silent>
+    (which deliberately skips C<on-change>). Ignored while
+    C<mask-char> is set — masked inputs expose no content semantics. )
+has &.highlight-provider is rw;
+
+#|( Optional pull-based ghost-suggestion hook: a
+    C<Callable(Str $buffer, UInt $cursor --> Str)> returning the tail
+    to paint after the end of the buffer (fish-shell style), or an
+    undefined/empty string for none. Only consulted while the input is
+    focused with the caret at end-of-buffer, and never while
+    C<mask-char> is set. The ghost is display-only — it lives outside
+    the buffer and never affects editing or C<on-change> — until the
+    user accepts it with Right arrow at end-of-buffer, which inserts
+    the tail via C<insert-text> (one C<on-change> emission). )
+has &.suggest-provider is rw;
+
+#|( Style for the ghost-suggestion tail. Merged onto the input's
+    base style, so a foreground-only style keeps the field background.
+    Falls back to the theme's C<input-ghost> slot when unset. )
+has Selkie::Style $.ghost-style is rw;
 has Supplier $!submit-supplier = Supplier.new;
 has Supplier $!change-supplier = Supplier.new;
 has Supplier $!copy-supplier = Supplier.new;
@@ -371,6 +444,41 @@ method render() {
         my $visible = $display-buf.substr($!scroll-x, $w);
         ncplane_putstr_yx(self.plane, 0, 0, $visible);
 
+        # Highlight spans: repaint provider-reported ranges over the
+        # base text, same overlay-repaint trick as selection/caret
+        # below. Spans merge onto the base style so fg-only span
+        # styles keep the input background. Clipped to the visible
+        # window; later spans win on overlap.
+        if &!highlight-provider.defined && !$!mask-char.defined {
+            for &!highlight-provider($!buffer).list -> $span {
+                next without $span;
+                my $lo = $span.start max $!scroll-x;
+                my $hi = $span.end min ($!scroll-x + $w);
+                next unless $hi > $lo;
+                self.apply-style($style.merge($span.style));
+                ncplane_putstr_yx(self.plane, 0, $lo - $!scroll-x,
+                    $display-buf.substr($lo, $hi - $lo));
+            }
+        }
+
+        # Ghost suggestion tail: painted after end-of-buffer, only
+        # while focused with the caret at the end. Display-only — it
+        # is not part of the buffer, so !adjust-scroll ignores it and
+        # anything past the right edge simply clips.
+        my Str $ghost = '';
+        if &!suggest-provider.defined && !$!mask-char.defined
+           && $!focused && $!cursor == $!buffer.chars {
+            $ghost = &!suggest-provider($!buffer, $!cursor) // '';
+            if $ghost.chars > 0 {
+                my $gcol  = $!buffer.chars - $!scroll-x;
+                my $avail = $w - $gcol;
+                if $avail > 0 {
+                    self.apply-style($style.merge($!ghost-style // self.theme.input-ghost));
+                    ncplane_putstr_yx(self.plane, 0, $gcol, $ghost.substr(0, $avail));
+                }
+            }
+        }
+
         # Selection overlay: redraw cells in the selection range with
         # reverse-video. Cheap (one substr per visible run) and keeps
         # the base render code unchanged for the no-selection path.
@@ -393,8 +501,12 @@ method render() {
         # — the selection's reverse-video already marks the active end).
         if $!focused && !self.has-selection {
             my UInt $cx = $!cursor - $!scroll-x;
+            # At end-of-buffer the caret block sits on the first ghost
+            # char when a suggestion is showing (fish-style), else on
+            # a space.
             my $under = $!cursor < $display-buf.chars
-                ?? $display-buf.substr($!cursor, 1) !! ' ';
+                ?? $display-buf.substr($!cursor, 1)
+                !! ($ghost.chars > 0 ?? $ghost.substr(0, 1) !! ' ');
             my $selection = self.theme.selection;
             ncplane_set_fg_rgb(self.plane, $selection.fg // $style.bg) if ($selection.fg // $style.bg).defined;
             ncplane_set_bg_rgb(self.plane, $selection.bg // $style.fg) if ($selection.bg // $style.fg).defined;
@@ -470,8 +582,9 @@ method handle-event(Selkie::Event $ev --> Bool) {
                     self!delete-selection;
                     $!change-supplier.emit($!buffer);
                     self.mark-dirty;
+                    return True;
                 }
-                return True;
+                return False;
             }
         }
     }
@@ -550,6 +663,17 @@ method handle-event(Selkie::Event $ev --> Bool) {
             } elsif $!cursor < $!buffer.chars {
                 self!move-cursor($!cursor + 1, False);
             } else {
+                # At end-of-buffer: accept the ghost suggestion if one
+                # is on offer. insert-text does one buffer concat and
+                # emits on-change exactly once.
+                if &!suggest-provider.defined && !$!mask-char.defined
+                   && !self.has-selection {
+                    my $tail = &!suggest-provider($!buffer, $!cursor);
+                    if $tail.defined && $tail.chars > 0 {
+                        self.insert-text($tail);
+                        return True;
+                    }
+                }
                 self.clear-selection;
             }
             return True;

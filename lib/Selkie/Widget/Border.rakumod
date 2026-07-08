@@ -108,6 +108,7 @@ has Str $.title = '';
 has Bool $!has-focus = False;
 has Bool $.hide-top-border is rw = False;
 has Bool $.hide-bottom-border is rw = False;
+has Selkie::Style $!style-override;
 
 #|( When True (default), the Border subscribes to C<ui.focused-widget>
     and its C<render> re-derives C<$!has-focus> from the store on every
@@ -181,6 +182,18 @@ method set-has-focus(Bool $f) {
 #| Whether the border is currently rendered in its focused style.
 method has-focus(--> Bool) { $!has-focus }
 
+#| Temporarily force the border style regardless of focus state.
+method set-style-override(Selkie::Style:D $style --> Nil) {
+    $!style-override = $style;
+    self.mark-dirty;
+}
+
+#| Return to the theme's normal border / focused-border selection.
+method clear-style-override(--> Nil) {
+    $!style-override = Selkie::Style;
+    self.mark-dirty;
+}
+
 #|( Hook called when the widget is attached to a store. Auto-subscribes
 #| to the focused-widget path when C<focus-from-store> is True (the
 #| default) so the border highlights itself whenever the keyboard
@@ -253,7 +266,8 @@ method render() {
         return;
     }
 
-    my $border-style = $!has-focus ?? self.theme.border-focused !! self.theme.border;
+    my $border-style = $!style-override
+        // ($!has-focus ?? self.theme.border-focused !! self.theme.border);
     self.apply-style($border-style);
     ncplane_erase(self.plane);
 

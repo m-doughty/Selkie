@@ -25,7 +25,9 @@ $cb.on-change.tap: -> Bool $checked {
 
 Renders as C<[x] label> when checked, C<[ ] label> when unchecked.
 Space or Enter toggles the state, as does a primary mouse click on
-any cell of the checkbox row.
+any cell of the checkbox row. User activation is debounced by default
+so duplicate terminal press events from one physical click do not flip
+the checkbox twice.
 
 C<set-checked> is idempotent — passing the current value is a no-op and
 doesn't emit on C<on-change>. Safe to call from a store subscription
@@ -77,10 +79,17 @@ has Bool $!checked = False;
 has Bool $!focused = False;
 has Supplier $!change-supplier = Supplier.new;
 
+#|( Reject user toggles that arrive within this many milliseconds of
+    the previous accepted user toggle. Defaults to 120ms to collapse
+    duplicate mouse press events and repeat-key bursts. Set to 0 to
+    allow every user activation. Direct C<toggle> and C<set-checked>
+    calls remain immediate for programmatic state changes. )
+has UInt $.debounce-ms = 120;
+has Instant $!last-user-toggle;
 
 submethod TWEAK() {
     # Primary mouse click toggles, same path as Enter / Space.
-    self.on-click: -> $ { self.toggle };
+    self.on-click: -> $ { self!toggle-from-user };
 }
 
 #| Current state.
@@ -101,6 +110,14 @@ method toggle() {
     $!checked = !$!checked;
     $!change-supplier.emit($!checked);
     self.mark-dirty;
+}
+
+method !toggle-from-user(--> Nil) {
+    if $!debounce-ms > 0 && $!last-user-toggle.defined {
+        return if (now - $!last-user-toggle) * 1000 < $!debounce-ms;
+    }
+    $!last-user-toggle = now;
+    self.toggle;
 }
 
 #| Supply emitting C<Bool> each time the state changes.
@@ -149,7 +166,7 @@ method handle-event(Selkie::Event $ev --> Bool) {
 
     if $ev.event-type ~~ KeyEvent {
         if $ev.id == NCKEY_ENTER || $ev.id == NCKEY_SPACE {
-            self.toggle;
+            self!toggle-from-user;
             return True;
         }
     }

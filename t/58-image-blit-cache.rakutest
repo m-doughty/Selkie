@@ -10,7 +10,7 @@ use Selkie::Sizing;
 # touching a live notcurses plane (the full blit path needs a sprixel-
 # capable terminal, which doesn't fit a headless test).
 
-plan 6;
+plan 7;
 
 subtest 'fresh Image has no live blit-plane' => {
     plan 1;
@@ -55,6 +55,28 @@ subtest 'park is idempotent on an unattached widget' => {
         'park on an unattached widget is safe to call repeatedly';
     nok $img.has-blit-plane,
         'no blit-plane after park';
+};
+
+subtest 'no-op park emits no trace span' => {
+    plan 2;
+    # Parked image cards re-enter destroy-blit-plane on every layout
+    # pass (VBox/HBox park zero-sized children each render). The no-op
+    # guard must run BEFORE span creation, or a session drowns in
+    # events recording nothing — the 2026-07 capture had 138k of them
+    # at 98.4% no-op. Contract: a park with no live blit leaves ZERO
+    # image.destroy-blit-plane events in the trace.
+    use Selkie::Trace;
+    my $path = $*TMPDIR.add("selkie-park-span-{$*PID}-{now.Int}.json").Str;
+    Selkie::Trace.init(mode => 'trace', trace-path => $path);
+    my $img = Selkie::Widget::Image.new(sizing => Sizing.fixed(5));
+    $img.park for ^50;
+    $img.destroy-blit-plane for ^50;
+    Selkie::Trace.shutdown;
+    my $json = $path.IO.slurp;
+    unlike $json, /'image.destroy-blit-plane'/,
+        'no destroy-blit-plane spans for 100 no-op calls';
+    like $json, /'trace/shutdown'/, 'trace file is otherwise intact';
+    $path.IO.unlink if $path.IO.e;
 };
 
 subtest 'set-file twice with the same path is a no-op' => {

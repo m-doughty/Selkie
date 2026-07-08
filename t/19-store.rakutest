@@ -307,7 +307,7 @@ subtest "async fx dispatches on success" => {
 };
 
 subtest "async fx dispatches on failure" => {
-    plan 1;
+    plan 4;
     my $s = Selkie::Store.new;
     $s.register-handler('start', -> $store, %ev {
         (async => {
@@ -315,14 +315,20 @@ subtest "async fx dispatches on failure" => {
             on-failure => 'failed',
         },);
     });
+    my %failed;
     $s.register-handler('failed', -> $store, %ev {
+        %failed = %ev;
         (db => { error => %ev<error> },);
     });
     $s.dispatch('start');
     $s.tick;
-    sleep 0.1;
+    $s.drain-async(:timeout(2));
     $s.tick;
-    ok $s.get-in('error').defined, "failure event dispatched";
+    like $s.get-in('error'), /'boom'/, "failure event dispatched error message";
+    like %failed<error>, /'boom'/, "failure payload includes error";
+    ok %failed<exception>.defined, "failure payload includes exception object";
+    ok %failed<backtrace>.defined && %failed<backtrace>.chars > 0,
+        "failure payload includes backtrace";
 };
 
 subtest "get-in returns Array elements correctly" => {

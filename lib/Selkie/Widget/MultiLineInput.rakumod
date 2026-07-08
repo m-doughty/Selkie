@@ -616,8 +616,9 @@ method handle-event(Selkie::Event $ev --> Bool) {
                     $!change-supplier.emit(self.text);
                     self!update-sizing;
                     self.mark-dirty;
+                    return True;
                 }
-                return True;
+                return False;
             }
         }
     }

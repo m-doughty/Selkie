@@ -302,6 +302,23 @@ method !maybe-check-terminal-resize(--> Bool) {
     self!check-terminal-resize;
 }
 
+method !raise-active-overlays($w --> Nil) {
+    return unless $w.defined;
+
+    if $w.can('children') {
+        for $w.children -> $child {
+            self!raise-active-overlays($child);
+        }
+    }
+
+    if $w.can('content') {
+        my $content = $w.content;
+        self!raise-active-overlays($content) if $content.defined;
+    }
+
+    $w.raise-active-overlay if $w.can('raise-active-overlay');
+}
+
 method !render-frame(Bool :$force = False --> Nil) {
     my Bool $trace-on = Selkie::Trace.enabled;
     my $span = $trace-on
@@ -334,6 +351,9 @@ method !render-frame(Bool :$force = False --> Nil) {
         }
         $any-rendered = True;
     }
+
+    my $overlay-root = $top.defined ?? $top !! $root;
+    self!raise-active-overlays($overlay-root) if $any-rendered && $overlay-root.defined;
 
     my $toast = self!toast-widget;
     if $toast && $toast.is-visible {

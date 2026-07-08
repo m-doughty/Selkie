@@ -498,7 +498,7 @@ method once-subscribe(
 ) returns Mu
 ```
 
-Idempotent version of `subscribe`. Tracks per-id registration so repeated `set-store` calls (e.g. when the widget is reparented) don't create duplicate subscriptions. Prefer this over `subscribe` when registering from `on-store-attached`.
+Idempotent version of `subscribe`. Tracks per-id registration for the currently attached store so repeated same-store `set-store` calls don't create duplicate subscriptions. Prefer this over `subscribe` when registering from `on-store-attached`.
 
 ### method once-subscribe-computed
 

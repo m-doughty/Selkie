@@ -2,6 +2,68 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.10.0  2026-07-08T17:38:27+01:00
+    - [2026-07-08] TextInput decorations: new pull-based
+      highlight-provider (per-span buffer coloring via the new
+      Selkie::Widget::TextInput::HighlightSpan value class) and
+      suggest-provider (fish-style ghost completion tail painted after
+      the caret; Right arrow at end-of-buffer accepts it via
+      insert-text, one on-change emission). Both hooks are consulted
+      at render time so they can never desync from the buffer
+      (including set-text-silent store-syncs), and are ignored on
+      masked inputs. New theme slot input-ghost (defaults to the
+      placeholder foreground, italic); per-widget ghost-style
+      override. Styled snapshot 34 pins the span/ghost/caret fg
+      channels.
+    - [2026-07-03] Trace-mode events are now written by a dedicated
+      writer thread: producers enqueue snapshotted event Hashes on a
+      Channel lock-free, and one thread owns JSON serialization + file
+      I/O. Span capture on hot paths no longer pays serialization +
+      the shared lock on the calling (usually main) thread — a real
+      capture measured ~3ms/frame of instrumentation before this.
+      shutdown/reset close the channel, JOIN the writer, then write
+      the JSON tail, so the file is complete and valid once shutdown
+      returns; producers racing shutdown are safely dropped. New
+      Selkie::Trace pod documents the modes and the span-discipline
+      rule below.
+    - [2026-07-03] Span discipline: create spans AFTER any cheap
+      early-return guard. Image.destroy-blit-plane / !load / !unload /
+      render / set-file all hoisted their no-op guards above span
+      creation — parked image cards re-enter destroy-blit-plane on
+      every layout pass (VBox/HBox park zero-sized children each
+      render), which made it the single largest span source in a real
+      capture: 138k events, 98.4% recording nothing. Store's
+      subscription digest span likewise no longer fires for
+      identity-short-circuited checks, and drain-async gained a span
+      so shutdown time is attributable.
+    - [2026-07-03] Extend the mouse dispatcher's duplicate-press
+      suppression to every widget: a press repeating the previous press
+      (same button, same cell) within a 40ms floor window is dropped even
+      when the target has no debounce-ms of its own. A terminal-driver
+      double-fire can no longer double-activate plain widgets or register
+      as a phantom double-click (click-count 2 from one physical click)
+      in ListView/Table/TextInput. Widgets exposing debounce-ms keep
+      their configured window.
+    - [2026-07-03] Stop treating wheel events (buttons 4/5) as clicks in
+      the mouse dispatcher: they no longer enter the duplicate-press
+      window (flick-scrolling over a Button/Checkbox/Select was throttled
+      to ~8 events/s), no longer seed drag capture (a wheel "press" has
+      no release, so one scroll permanently captured motion routing), no
+      longer advance click-count, and no longer dismiss
+      dismiss-on-click-outside modals from outside. Click-to-focus on
+      scroll is preserved.
+    - [2026-07-03] Add per-row styling to Selkie::Widget::Table: a
+      C<row-style> callback (constructor arg or C<set-row-style>)
+      receives each row hash and returns a Selkie::Style to overlay —
+      override colors win, style flags OR with the cursor highlight.
+      Style resolution is extracted into the public, headless-testable
+      C<effective-row-style>.
+    - [2026-07-03] TextInput/MultiLineInput no longer swallow ctrl+x
+      when there is no selection: the cut handler returns False so the
+      chord bubbles to global keybinds (previously a focused input
+      silently ate app-level ctrl+x bindings — e.g. a queue modal
+      opener — whenever nothing was selected).
+
 0.9.1  2026-06-23T01:38:56+01:00
     - Refactor Selkie::App into a documented facade backed by internal
       implementation roles/modules for dispatch, error logging, focus/tree

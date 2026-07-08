@@ -128,6 +128,24 @@ method has-focus() returns Bool
 
 Whether the border is currently rendered in its focused style.
 
+### method set-style-override
+
+```raku
+method set-style-override(
+    Selkie::Style:D $style
+) returns Nil
+```
+
+Temporarily force the border style regardless of focus state.
+
+### method clear-style-override
+
+```raku
+method clear-style-override() returns Nil
+```
+
+Return to the theme's normal border / focused-border selection.
+
 ### method on-store-attached
 
 ```raku

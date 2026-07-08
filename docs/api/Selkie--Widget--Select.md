@@ -24,7 +24,7 @@ $select.on-change.tap: -> UInt $idx {
 DESCRIPTION
 ===========
 
-A single-line control showing the currently selected value with a `▼` marker. `Enter` or `Space` opens a dropdown list as a child plane rendered on top of the surrounding layout. Esc cancels; Enter commits the highlighted option.
+A single-line control showing the currently selected value with a `▼` marker. `Enter` or `Space` opens a dropdown list as a child plane rendered on top of the surrounding layout. The dropdown opens below the control when it fits, flips above when bottom-screen space is tighter, and caps its visible rows to the terminal so long lists remain scrollable. User activation is debounced by default so duplicate terminal press events from one physical click do not open and immediately close the menu. Esc cancels; Enter commits the highlighted option.
 
 While open, the Select acts as a local focus trap — arrow keys and Enter navigate the dropdown, not the surrounding app. Losing focus auto-closes the dropdown.
 
@@ -174,6 +174,14 @@ method close() returns Mu
 ```
 
 Close the dropdown without committing the cursor. Used by Esc and by `set-focused(False)`; programmatic callers that want to commit should call `select-index` first.
+
+### method raise-active-overlay
+
+```raku
+method raise-active-overlay() returns Mu
+```
+
+Raise the open dropdown above later sibling/content planes. Select's dropdown intentionally escapes ordinary layout cells, so the app render loop calls this after the normal widget tree has rendered.
 
 ### method destroy
 

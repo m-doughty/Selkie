@@ -3,12 +3,13 @@ use lib 'lib';
 
 use Selkie::Widget::Table;
 use Selkie::Sizing;
+use Selkie::Style;
 use Selkie::Event;
 use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 14;
+plan 15;
 
 subtest "construction defaults" => {
     plan 3;
@@ -161,4 +162,44 @@ subtest "clear-sort restores insertion order" => {
     $t.clear-sort;
     nok $t.sort-column.defined, "sort cleared";
     is $t.row-at(0)<n>, 3, "order is insertion order";
+};
+
+subtest "per-row style resolution" => {
+    plan 11;
+    my $t = Selkie::Widget::Table.new;
+    $t.add-column(name => 'state', label => 'State');
+    my $theme = $t.theme;
+
+    # No callback: theme defaults, flag-free body rows.
+    my $plain = $t.effective-row-style({state => 'x'});
+    is $plain.fg, $theme.text.fg, "no callback: theme text fg";
+    is $plain.bg, $theme.base.bg, "no callback: theme base bg";
+    is $plain.styles, 0, "no callback: body rows carry no style flags";
+
+    my $cursor = $t.effective-row-style({state => 'x'}, :is-cursor);
+    is $cursor.fg, $theme.text-highlight.fg, "cursor: highlight fg";
+    is $cursor.styles, $theme.text-highlight.styles, "cursor: highlight flags";
+
+    # Callback receives the row hash; a defined result overrides.
+    my %seen;
+    $t.set-row-style(-> %row {
+        %seen = %row;
+        %row<state> eq 'error'
+            ?? Selkie::Style.new(fg => 0xFF0000, bold => True)
+            !! Nil;
+    });
+    my $err = $t.effective-row-style({state => 'error'});
+    is %seen<state>, 'error', "callback receives the row hash";
+    is $err.fg, 0xFF0000, "override fg wins on non-cursor rows";
+    ok $err.bold, "override flags apply";
+
+    # Cursor + override: override fg survives, highlight flags OR in.
+    my $err-cursor = $t.effective-row-style({state => 'error'}, :is-cursor);
+    is $err-cursor.fg, 0xFF0000, "override fg survives the cursor";
+    is $err-cursor.styles +& $theme.text-highlight.styles,
+        $theme.text-highlight.styles, "cursor flags are OR'd in";
+
+    # Nil result: back to theme defaults.
+    is $t.effective-row-style({state => 'fine'}).fg, $theme.text.fg,
+        "Nil result falls back to theme default";
 };

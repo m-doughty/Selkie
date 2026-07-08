@@ -84,6 +84,7 @@
     "Selkie::Widget::Table": "lib/Selkie/Widget/Table.rakumod",
     "Selkie::Widget::Text": "lib/Selkie/Widget/Text.rakumod",
     "Selkie::Widget::TextInput": "lib/Selkie/Widget/TextInput.rakumod",
+    "Selkie::Widget::TextInput::HighlightSpan": "lib/Selkie/Widget/TextInput/HighlightSpan.rakumod",
     "Selkie::Widget::TextStream": "lib/Selkie/Widget/TextStream.rakumod",
     "Selkie::Widget::Toast": "lib/Selkie/Widget/Toast.rakumod",
     "Selkie::Widget::ViewportedCardList": "lib/Selkie/Widget/ViewportedCardList.rakumod"
@@ -100,5 +101,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.9.1"
+  "version": "0.10.0"
 }

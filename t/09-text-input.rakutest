@@ -7,7 +7,7 @@ use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 39;
+plan 48;
 
 subtest "construction defaults" => {
     plan 3;
@@ -411,6 +411,17 @@ subtest "ctrl+x emits selected text and deletes the selection" => {
     nok $ti.has-selection, 'selection cleared after cut';
 };
 
+subtest "ctrl+x bubbles when there is no selection" => {
+    plan 3;
+    my $ti = typed-input('hello world');
+    my $cut;
+    $ti.on-cut.tap: -> $t { $cut = $t };
+    my $handled = $ti.handle-event(key-event(id => 'x'.ord, modifiers => Set(Mod-Ctrl)));
+    nok $handled, 'unselected ctrl+x is not handled by the input';
+    nok $cut.defined, 'no cut event emitted';
+    is $ti.text, 'hello world', 'buffer unchanged';
+};
+
 subtest "typing replaces an active selection" => {
     plan 1;
     my $ti = typed-input('hello world');
@@ -446,4 +457,88 @@ subtest "double-click selects the word under the cursor" => {
     $ti.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 0, x => 8,
                                  input-type => NCTYPE_PRESS, click-count => 2));
     is $ti.selected-text, 'world', 'double-click selected the word at column 8';
+};
+
+# --- Decorations: highlight spans + ghost suggestions ---
+
+subtest "decoration hooks are unset by default" => {
+    plan 3;
+    my $ti = Selkie::Widget::TextInput.new;
+    nok $ti.highlight-provider.defined, 'no highlight-provider by default';
+    nok $ti.suggest-provider.defined, 'no suggest-provider by default';
+    nok $ti.ghost-style.defined, 'no ghost-style override by default';
+};
+
+subtest "right at end-of-buffer accepts the suggestion tail" => {
+    plan 2;
+    my $ti = typed-input('Elec');
+    $ti.suggest-provider = -> Str $buf, UInt $ {
+        $buf eq 'Elec' ?? 'tronics' !! ''
+    };
+    my $consumed = $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    ok $consumed, 'right consumed';
+    is $ti.text, 'Electronics', 'tail appended to the buffer';
+};
+
+subtest "accepting a suggestion emits on-change exactly once" => {
+    plan 2;
+    my $ti = typed-input('Elec');
+    $ti.suggest-provider = -> Str $buf, UInt $ { 'tronics' };
+    my @changes;
+    $ti.on-change.tap: -> $v { @changes.push($v) };
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    sleep 0.05;
+    is @changes.elems, 1, 'one on-change emission';
+    is @changes[0], 'Electronics', 'emission carries the new buffer';
+};
+
+subtest "right mid-buffer moves the cursor, never accepts" => {
+    plan 1;
+    my $ti = typed-input('Elec');
+    $ti.suggest-provider = -> Str $buf, UInt $ { 'tronics' };
+    $ti.handle-event(key-event(id => NCKEY_HOME));
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    $ti.handle-event(key-event(id => 'X'.ord, char => 'X'));
+    is $ti.text, 'EXlec', 'right moved the cursor; no tail inserted';
+};
+
+subtest "right at end with no provider is a plain no-op" => {
+    plan 1;
+    my $ti = typed-input('Elec');
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    is $ti.text, 'Elec', 'buffer unchanged';
+};
+
+subtest "right at end with an empty/undefined tail does not insert" => {
+    plan 2;
+    my $ti = typed-input('Elec');
+    $ti.suggest-provider = -> Str $buf, UInt $ { '' };
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    is $ti.text, 'Elec', 'empty tail: buffer unchanged';
+    $ti.suggest-provider = -> Str $buf, UInt $ { Str };
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    is $ti.text, 'Elec', 'undefined tail: buffer unchanged';
+};
+
+subtest "masked inputs never accept suggestions" => {
+    plan 1;
+    my $ti = Selkie::Widget::TextInput.new(mask-char => '*');
+    $ti.resize(1, 40);
+    $ti.set-focused(True);
+    for 'a', 'b', 'c' -> $c {
+        $ti.handle-event(key-event(id => $c.ord, char => $c));
+    }
+    $ti.suggest-provider = -> Str $buf, UInt $ { 'def' };
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    is $ti.text, 'abc', 'mask-char set: right at end did not insert';
+};
+
+subtest "right with an active selection clears it instead of accepting" => {
+    plan 2;
+    my $ti = typed-input('Elec');
+    $ti.suggest-provider = -> Str $buf, UInt $ { 'tronics' };
+    $ti.handle-event(key-event(id => 'a'.ord, modifiers => Set(Mod-Ctrl)));
+    $ti.handle-event(key-event(id => NCKEY_RIGHT));
+    is $ti.text, 'Elec', 'selection path: no tail inserted';
+    nok $ti.has-selection, 'selection cleared';
 };

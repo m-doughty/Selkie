@@ -32,11 +32,12 @@ done-testing;
 
 =head1 DESCRIPTION
 
-Three helpers for the common test patterns against L<Selkie::Store>:
+Four helpers for the common test patterns against L<Selkie::Store>:
 
 =item C<mock-store> — build a fresh store, optionally pre-populated with nested initial state
 =item C<dispatch-and-tick> — the dispatch + tick boilerplate in one call
 =item C<state-at> — splat-style read that's more readable than C<$store.get-in(|@path)>
+=item C<tick-until> — tick repeatedly until a condition holds, for asynchronous completion flows
 
 These aren't assertions themselves — use plain C<is>, C<is-deeply>, etc.
 around the returned values. That keeps the helpers composable and lets
@@ -57,6 +58,23 @@ is state-at($store, 'active-tab'), 'servers', 'init picks a default tab';
 
 dispatch-and-tick($store, 'tab/select', name => 'logs');
 is state-at($store, 'active-tab'), 'logs', 'dispatch changed tab';
+
+=end code
+
+=head2 Waiting for an asynchronous completion
+
+Handlers that hand work to another thread (a C<start> block, an
+C<async> effect, a database writer's C<.then>) dispatch their
+completion event from that thread; it lands on a I<later> tick.
+C<tick-until> ticks and polls until the observable state change
+arrives:
+
+=begin code :lang<raku>
+
+dispatch-and-tick($store, 'thing/save-requested', thing => $thing);
+ok tick-until($store, {
+    !(state-at($store, 'ui', 'thing', 'saving') // False)
+}), 'save completed asynchronously';
 
 =end code
 
@@ -139,4 +157,33 @@ sub dispatch-and-tick(Selkie::Store $store, Str:D $event, *%payload) is export {
 )
 sub state-at(Selkie::Store $store, *@path) is export {
     $store.get-in(|@path);
+}
+
+#|( Tick the store until C<&done> returns true or C<:tries> runs out.
+    For flows whose completion event arrives from another thread (a
+    C<start> block, an C<async> effect, a DB writer's C<.then>): each
+    round ticks the store — picking up any cross-thread dispatches —
+    checks the condition, then sleeps C<:delay> seconds. Returns the
+    final truth of C<&done>, so a timeout reports as a false assertion
+    at the call site rather than a throw:
+
+        dispatch-and-tick($store, 'thing/save-requested', ...);
+        ok tick-until($store, {
+            !(state-at($store, 'ui', 'thing', 'saving') // False)
+        }), 'save completed';
+)
+sub tick-until(
+    Selkie::Store $store,
+    &done,
+    Int  :$tries = 80,
+    Real :$delay = 0.025,
+    --> Bool
+) is export {
+    for ^$tries {
+        $store.tick;
+        return True if done();
+        await Promise.in($delay);
+    }
+    $store.tick;
+    so done();
 }

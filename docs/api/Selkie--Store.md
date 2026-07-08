@@ -193,6 +193,37 @@ Built-in effects
 
   * `async => { work => &fn, on-success => 'name', on-failure => 'name' } ` — run `&fn` on a worker thread. On return, dispatch `on-success` with a `result` payload. On throw, dispatch `on-failure` with an `error` payload.
 
+Event and effect payload contracts
+----------------------------------
+
+Event names are `Str:D`. `dispatch($event, *%payload)` enqueues the event name plus exactly the named payload pairs the caller supplied. Handlers registered with `register-handler` are called as `&handler($store, %payload)` in registration order. Missing event handlers are a no-op.
+
+Handlers return effects. Each returned effect must be either a `Pair` whose key is the effect name and whose value is the parameter payload, or an `Associative` whose key/value pairs are effect names and parameter payloads. Effect parameter payloads must be `Associative`; scalar payloads are rejected and routed through `__effect-error`. Unknown effect names are ignored.
+
+Built-in effect payloads:
+
+  * `db`: the payload itself is a Hash-shaped update tree. Nested Associatives are deep-merged into existing Associatives; any other value replaces the target key. Empty Associatives merge no keys.
+
+  * `db-replace`: requires `path` and `value`. `path` may be a Positional path or a single scalar key and must not be empty. Missing intermediate paths are created as Hashes. `value` replaces the target subtree exactly.
+
+  * `db-delete`: requires non-empty `path`, with the same path shape as `db-replace`. Missing paths are ignored. Existing target keys are deleted.
+
+  * `dispatch`: requires `event`. All other keys are forwarded as the payload for that queued event.
+
+  * `async`: requires `work`, a Callable run on a worker thread. `on-success` is optional; when present it receives a payload with `result`. `on-failure` is optional; when present it receives a payload with `error` (a Str), `exception` (the original exception object), and `backtrace` (a Str).
+
+Effect handler exceptions and event handler exceptions do not escape the dispatch loop. They enqueue `__effect-error` unless the failing event is already `__effect-error`. Its payload is:
+
+  * `effect-name` — the effect name, or `event-handler[$event]` for an event-handler exception
+
+  * `error` — the exception message
+
+  * `exception` — the original exception object
+
+  * `backtrace` — the full backtrace string when available
+
+  * `params` — the effect params, or the original event payload for event-handler exceptions
+
 Custom effects
 --------------
 
@@ -216,9 +247,11 @@ $store.register-handler('task/deleted', -> $st, %ev {
 SUBSCRIPTIONS
 =============
 
-Three kinds, chosen by what you want to do on change:
+Four kinds, chosen by what you want to do on change:
 
   * `subscribe($id, @path, $widget)` — watch a state path. The widget is marked dirty when the value at that path changes. Simplest form.
+
+  * `subscribe-path-callback($id, @path, &callback, $widget)` — watch a state path and call `&callback($new-value)` when it changes. Push-based like `subscribe`; use this when the path itself is the derived value and you need a side effect as well as a dirty mark.
 
   * `subscribe-computed($id, &compute, $widget)` — watch a derived value. Runs `&compute` every tick; marks the widget dirty when the return value changes.
 

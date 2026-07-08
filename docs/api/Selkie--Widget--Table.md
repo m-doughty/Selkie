@@ -45,8 +45,31 @@ Set `:sortable` on a column to enable sorting. Call `sort-by($name)` to cycle th
 
 By default, sort comparison uses `cmp` on the raw hash value. Pass `&sort-key` on the column for a custom comparator key (e.g. to sort by length, by a derived property, etc).
 
+Per-row styling
+---------------
+
+Pass `row-style` at construction (or call `set-row-style` later) to color rows by their data — status columns, error highlighting, dimmed archive entries. The callback receives the row hash and returns a [Selkie::Style](Selkie--Style.md) to overlay, or `Nil` for the theme default. The override is merged over the row's base style with `Selkie::Style.merge`: override colors win, style flags OR. The cursor row keeps its highlight flags, so a red error row under the cursor stays red and gains the highlight's bold.
+
 EXAMPLES
 ========
+
+Styling rows by state
+---------------------
+
+Render failed jobs red and completed ones dimmed, leaving everything else on the theme default:
+
+```raku
+my $err = Selkie::Style.new(fg => 0xF38BA8, bold => True);
+my $dim = Selkie::Style.new(fg => 0x6C7086);
+
+$table.set-row-style(-> %row {
+    given %row<state> {
+        when 'error' { $err }
+        when 'done'  { $dim }
+        default      { Nil }
+    }
+});
+```
 
 Custom cell rendering
 ---------------------
@@ -115,6 +138,10 @@ SEE ALSO
 
   * [Selkie::Sizing](Selkie--Sizing.md) — the column-width sizing model
 
+### has Callable &.row-style
+
+Optional per-row style callback: `-` %row { Selkie::Style or Nil }>. Called once per visible row at render time with the row hash; a defined result is merged over the row's base style (cursor highlight or theme text) via `Selkie::Style.merge` — override colors win, style flags OR. Return `Nil` for theme defaults.
+
 ### method columns
 
 ```raku
@@ -170,6 +197,16 @@ method on-activate() returns Supply
 ```
 
 Supply emitting the cursor row index when the user hits Enter.
+
+### method set-row-style
+
+```raku
+method set-row-style(
+    &cb
+) returns Nil
+```
+
+Set or replace the per-row style callback (see `row-style`). Pass a `Callable` taking the row hash and returning a `Selkie::Style` to overlay, or `Nil` for theme defaults.
 
 ### method row-at
 
@@ -250,4 +287,15 @@ method select-index(
 ```
 
 Move the cursor to row `$idx` (clamped to the last row in the current sort view). Emits on `on-row-selected` when the cursor actually moves; idempotent on no-ops. No-op when the table is empty.
+
+### method effective-row-style
+
+```raku
+method effective-row-style(
+    %row,
+    Bool :$is-cursor = Bool::False
+) returns Selkie::Style
+```
+
+Resolve the final style for a row: the base (cursor highlight for the cursor row, theme text otherwise, both over the theme base background) merged with the `row-style` callback's result when one is set and returns a defined `Selkie::Style`. Override colors win; style flags OR — an error-red row under the cursor keeps its red foreground and additionally gains the highlight's flags. Public so style resolution is testable without a live notcurses plane.
 

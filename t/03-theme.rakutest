@@ -51,10 +51,12 @@ subtest "default theme has all required slots" => {
 };
 
 subtest "defaulted production UI slots are available" => {
-    plan 12;
+    plan 14;
     my $t = Selkie::Theme.default;
     ok $t.control-focused.defined, "control-focused defined";
     ok $t.selection.defined, "selection defined";
+    ok $t.dropdown.defined, "dropdown defined";
+    ok $t.dropdown-highlight.defined, "dropdown-highlight defined";
     ok $t.overlay-title.defined, "overlay-title defined";
     ok $t.overlay-key.defined, "overlay-key defined";
     ok $t.modal-backdrop.defined, "modal-backdrop defined";
@@ -91,18 +93,25 @@ subtest "custom slot - set and retrieve" => {
 };
 
 subtest "slot resolves built-in theme slots before custom fallback" => {
-    plan 5;
+    plan 7;
     my $t = Selkie::Theme.default;
     is $t.slot("overlay-title").fg, $t.overlay-title.fg, "overlay-title resolved";
     is $t.slot("control-focused").bg, $t.control-focused.bg, "control-focused resolved";
     is $t.slot("selection").bg, $t.selection.bg, "selection resolved";
+    is $t.slot("dropdown").bg, $t.dropdown.bg, "dropdown resolved";
+    is $t.slot("dropdown-highlight").fg, $t.dropdown-highlight.fg, "dropdown-highlight resolved";
     is $t.slot("graph-line").fg, $t.graph-line.fg, "graph-line resolved";
     is $t.slot("password-good").fg, $t.password-good.fg, "password-good resolved";
 };
 
-subtest "custom theme without password slots keeps compatible band defaults" => {
-    plan 7;
+subtest "custom theme without defaulted slots keeps compatible defaults" => {
+    plan 12;
     my $t = minimal-theme;
+    is $t.dropdown.fg, 0xEEEEEE, "dropdown derives fg from input";
+    is $t.dropdown.bg, 0x111111, "dropdown derives bg from input";
+    is $t.dropdown-highlight.fg, 0xFFFFFF, "dropdown-highlight derives fg from text-highlight";
+    is $t.dropdown-highlight.bg, 0x111111, "dropdown-highlight keeps dropdown bg";
+    ok $t.dropdown-highlight.bold, "dropdown-highlight keeps highlight bold";
     is $t.password-empty.fg, 0x888888, "empty band derives from text-dim";
     is $t.password-weak.fg, 0xE06060, "weak band default";
     is $t.password-fair.fg, 0xE0A040, "fair band default";

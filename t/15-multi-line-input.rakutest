@@ -9,7 +9,7 @@ use Selkie::Test::Keys;
 
 use Selkie::Sizing;
 
-plan 49;
+plan 50;
 
 subtest "construction defaults" => {
     plan 5;
@@ -539,6 +539,20 @@ subtest "ctrl+x cuts selection (deletes from buffer)" => {
     $mli.handle-event(key-event(id => 'x'.ord, modifiers => Set(Mod-Ctrl)));
     is $mli.text, '', 'buffer drained after cut';
     nok $mli.has-selection, 'selection cleared after cut';
+};
+
+subtest "ctrl+x bubbles when there is no selection" => {
+    plan 3;
+    my $mli = Selkie::Widget::MultiLineInput.new(sizing => Sizing.fixed(3));
+    $mli.resize(3, 40);
+    $mli.set-focused(True);
+    $mli.set-text("foo\nbar");
+    my $cut;
+    $mli.on-cut.tap: -> $t { $cut = $t };
+    my $handled = $mli.handle-event(key-event(id => 'x'.ord, modifiers => Set(Mod-Ctrl)));
+    nok $handled, 'unselected ctrl+x is not handled by the input';
+    nok $cut.defined, 'no cut event emitted';
+    is $mli.text, "foo\nbar", 'buffer unchanged';
 };
 
 subtest "typing replaces an active selection" => {

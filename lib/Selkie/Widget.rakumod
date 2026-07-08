@@ -741,6 +741,12 @@ method store() { $!store }
     need to call this directly — just add the widget to a tree that
     has a store. )
 method set-store($store) {
+    my $old-store = $!store;
+    if $old-store.defined && (!$store.defined || $old-store !=== $store) {
+        $old-store.unsubscribe-widget(self);
+        $!subscribed-ids = SetHash.new;
+    }
+
     $!store = $store;
     if self.can('children') {
         for self.children -> $child {
@@ -783,11 +789,12 @@ method subscribe-computed(Str:D $id, &compute) {
 
 has SetHash $!subscribed-ids = SetHash.new;
 
-#|( Idempotent version of C<subscribe>. Tracks per-id registration so
-    repeated C<set-store> calls (e.g. when the widget is reparented)
+#|( Idempotent version of C<subscribe>. Tracks per-id registration for
+    the currently attached store so repeated same-store C<set-store> calls
     don't create duplicate subscriptions. Prefer this over C<subscribe>
     when registering from C<on-store-attached>. )
 method once-subscribe(Str:D $id, *@path) {
+    return unless $!store;
     return if $!subscribed-ids{$id};
     $!subscribed-ids{$id} = True;
     self.subscribe($id, |@path);
@@ -795,6 +802,7 @@ method once-subscribe(Str:D $id, *@path) {
 
 #| Idempotent version of C<subscribe-computed>. See C<once-subscribe>.
 method once-subscribe-computed(Str:D $id, &compute) {
+    return unless $!store;
     return if $!subscribed-ids{$id};
     $!subscribed-ids{$id} = True;
     self.subscribe-computed($id, &compute);

@@ -1,0 +1,12 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+#exist #new-gadget
+--- styles ---
+AAAAAABCCCCDEEEEEE
+--- legend ---
+.: (default)
+A: fg=#80E060 bg=#2A2A4A
+B: fg=#FFFFFF bg=#2A2A4A
+C: fg=#E06060 bg=#2A2A4A
+D: fg=#1A1A2E bg=#FFFFFF styles=ITALIC
+E: fg=#7AA2F7 bg=#2A2A4A styles=ITALIC

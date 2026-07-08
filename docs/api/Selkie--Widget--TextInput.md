@@ -49,6 +49,33 @@ Click positions the caret. Drag selects from the press point to the current curs
 
 Keyboard cooperates: Shift+Left / Shift+Right jump by word AND extend the selection (the legacy word-jump is now also a selection-extend); plain arrows clear any selection before moving. Ctrl+A selects all. Ctrl+C and Ctrl+X emit on the corresponding supplies — Selkie does not own the system clipboard, so apps wire OSC 52 / notcurses paste-buffer in their handlers. Backspace and Delete delete an active selection if present; typing replaces it.
 
+Decorations: highlight spans and ghost suggestions
+--------------------------------------------------
+
+Two optional pull-based hooks let an app decorate the input without ever desyncing from the buffer:
+
+  * `highlight-provider` — `Callable(Str $buffer)` returning a list of [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md) (half-open char ranges + styles). Each range is repainted over the base text during render, clipped to the visible window. Span styles merge onto the input's own style, so fg-only spans keep the field background.
+
+  * `suggest-provider` — `Callable(Str $buffer, UInt $cursor --` Str)> returning a completion tail to paint after end-of-buffer in the `ghost-style` (falling back to the theme's `input-ghost` slot), fish-shell style. Only consulted while focused with the caret at the end of the buffer. The ghost is display-only; pressing Right arrow at end-of-buffer accepts it via `insert-text`, emitting `on-change` exactly once. Right anywhere else keeps its normal cursor-move behavior.
+
+Both hooks are called during `render` — they must be pure and cheap (memoise on the buffer string if not). Exceptions they throw are not caught. Because the widget pulls rather than being pushed, the decorations survive `set-text-silent` store-syncs, and external state changes (say, a new list of valid tokens) take effect by simply marking the input dirty — e.g. by subscribing the input widget to the relevant store path. Both hooks are ignored while `mask-char` is set: masked inputs expose no content semantics.
+
+```raku
+use Selkie::Widget::TextInput::HighlightSpan;
+
+$input.highlight-provider = -> Str $buf {
+    known-tokens($buf).map: -> $t {
+        Selkie::Widget::TextInput::HighlightSpan.new(
+            start => $t<from>, end => $t<to>,
+            style => Selkie::Style.new(fg => $t<ok> ?? 0x80E060 !! 0xE06060),
+        )
+    }
+};
+$input.suggest-provider = -> Str $buf, UInt $ {
+    best-completion-tail($buf) // ''
+};
+```
+
 Modifier bubbling
 -----------------
 
@@ -104,6 +131,18 @@ Find the position of the start of the previous word at or before `$pos` in `$s`.
 ### has Int $!sel-anchor
 
 Selection anchor offset. -1 means "no selection" — the cursor is a bare caret. When >= 0, the selection covers the half-open range from `min(anchor, cursor)` to `max(anchor, cursor)`. The cursor is the movable end; the anchor stays put while extending.
+
+### has Callable &.highlight-provider
+
+Optional pull-based highlight hook: a `Callable(Str $buffer)` returning a list of `Selkie::Widget::TextInput::HighlightSpan`. Consulted on every `render`, so it must be pure and cheap — memoise on the buffer string if the computation is nontrivial. Because decorations are pulled at paint time they can never go stale against the buffer, including after `set-text-silent` (which deliberately skips `on-change`). Ignored while `mask-char` is set — masked inputs expose no content semantics.
+
+### has Callable &.suggest-provider
+
+Optional pull-based ghost-suggestion hook: a `Callable(Str $buffer, UInt $cursor --` Str)> returning the tail to paint after the end of the buffer (fish-shell style), or an undefined/empty string for none. Only consulted while the input is focused with the caret at end-of-buffer, and never while `mask-char` is set. The ghost is display-only — it lives outside the buffer and never affects editing or `on-change` — until the user accepts it with Right arrow at end-of-buffer, which inserts the tail via `insert-text` (one `on-change` emission).
+
+### has Selkie::Style $.ghost-style
+
+Style for the ghost-suggestion tail. Merged onto the input's base style, so a foreground-only style keeps the field background. Falls back to the theme's `input-ghost` slot when unset.
 
 ### method text
 

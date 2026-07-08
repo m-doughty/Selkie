@@ -181,11 +181,11 @@ $app.on-key('ctrl+q', -> $ { $app.quit });   # unscoped = every screen
 Reacting to terminal resizes
 ----------------------------
 
-`on-resize` fires whenever Selkie's polling detects a change in the host terminal's dimensions. Multiple callbacks are supported and run in registration order, after the widget tree has been re-laid-out and the new frame has been composited. Use this for cleanup that has to span the whole tree on a resize — most commonly, parking pixel-blitter sprixels (Kitty / Sixel) so they re-blit at their new positions on the next frame:
+`on-resize` fires whenever Selkie's polling detects a change in the host terminal's dimensions. Multiple callbacks are supported and run in registration order, after the widget tree has been re-laid-out and the new frame has been composited. Selkie marks every Image dirty during the resize pass so pixel blitters re-diff geometry and re-emit from the framework path; callbacks are for app-owned layout caches or telemetry that needs the final `($rows, $cols)`:
 
 ```raku
 $app.on-resize: -> UInt $rows, UInt $cols {
-    park-every-image-in($app.screen-manager.active-root);
+    $layout-cache.recompute(:$rows, :$cols);
 };
 ```
 
@@ -422,7 +422,7 @@ method on-resize(
 ) returns Mu
 ```
 
-Register a callback that fires when the terminal is resized. Receives the new `($rows, $cols)` as positional arguments. Fires after the widget tree has been re-laid-out and the post-resize frame composited, so callbacks can safely walk the live tree and take action against the new dimensions. The primary use case is bitmap (Kitty / Sixel) sprixel cleanup: pixel blitters paint directly to the terminal and don't follow plane reflows, so a sidebar avatar painted in column 3 stays in column 3 after a horizontal resize even if its plane has moved. Parking the `Selkie::Widget::Image` in the resize callback drops the stale sprixel; the next render rebuilds it at the new position.
+Register a callback that fires when the terminal is resized. Receives the new `($rows, $cols)` as positional arguments. Fires after the widget tree has been re-laid-out and the post-resize frame composited, so callbacks can safely walk the live tree, refresh app-owned layout caches, and log the final dimensions. Selkie handles Image/sprixel dirtying internally during the resize pass; consumers should not need a resize callback just to force framework Images to re-blit.
 
 ### method focus
 

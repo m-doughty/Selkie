@@ -118,6 +118,20 @@ L<Selkie::Widget::TextInput> uses double / triple click to select word
 directories; L<Selkie::Widget::ListView> uses double-click to fire
 C<on-activate>.
 
+=head2 Duplicate-press suppression
+
+Terminal mouse drivers occasionally deliver two press events for one
+physical click. The dispatcher drops a press that repeats the previous
+one — same button, same cell — inside a suppression window, before
+click-to-focus, click counting, or delivery happen, so a driver
+double-fire can neither activate a control twice nor masquerade as a
+double-click. Widgets that expose a C<debounce-ms> attribute (Button,
+Checkbox, Select — default 120 ms, C<0> disables) choose their own
+window; every other widget gets a 40 ms floor — far below the ~80 ms
+of the fastest human double-click, so multi-click gestures are
+unaffected. Wheel events are exempt: they ride the button encoding
+but are not clicks, and flick-scrolling must never be throttled.
+
 =head2 Built-in widget behaviours
 
 =item B<Button>, B<Checkbox> — primary click activates / toggles.

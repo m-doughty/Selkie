@@ -32,6 +32,22 @@ has %!mouse-capture;
 has %!last-click;
 my constant DOUBLE-CLICK-MS = 300;
 
+# Terminal mouse drivers occasionally deliver two press events for one
+# physical click, arriving within the same input drain (sub-frame, well
+# under a hardware-repeat interval). Every press target gets at least
+# this same-cell suppression window. It must stay far below any human
+# double-click gap (~80ms at the fastest) so ListView / Table /
+# TextInput multi-click gestures keep working — this window drops
+# driver duplicates, not user intent.
+my constant DUPLICATE-PRESS-MS = 40;
+
+# Last accepted press, per button. Used by the duplicate-press guard:
+# widgets that opt into a C<debounce-ms> method (Button, Checkbox,
+# Select, …) get their configured window; everything else gets the
+# DUPLICATE-PRESS-MS floor. This is separate from %!last-click because
+# real double clicks must still be COUNTED for click-count consumers.
+has %!last-accepted-press;
+
 has Supplier $!event-supplier = Supplier.new;
 
 method !app-event-supply(--> Supply) {
@@ -139,7 +155,15 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     my Int $x = $ev.x;
     return if $y < 0 || $x < 0;
 
-    my $is-button = self!is-button-id($ev.id);
+    # Wheel events are encoded as buttons 4/5 but must not take part
+    # in button semantics: suppressing them as "duplicate presses"
+    # throttles flick-scrolling over debounced controls, counting them
+    # produces phantom click-counts, and capturing them leaks a
+    # permanent %!mouse-capture entry (a wheel "press" never gets a
+    # release). They keep the click-to-focus walk below — focus
+    # following scroll is long-standing behavior widgets rely on.
+    my $is-wheel  = self!is-wheel-id($ev.id);
+    my $is-button = self!is-button-id($ev.id) && !$is-wheel;
     my $is-motion = $ev.id == NCKEY_MOTION;
     my UInt $btn  = self!button-from-id($ev.id);
 
@@ -169,7 +193,11 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     }
     return without $target;
 
-    if $is-button && $ev.input-type == NCTYPE_PRESS {
+    return if $is-button
+        && $ev.input-type == NCTYPE_PRESS
+        && self!suppress-duplicate-press($target, $btn, $y, $x);
+
+    if ($is-button || $is-wheel) && $ev.input-type == NCTYPE_PRESS {
         my $w = $target;
         my $focused = self.focused;
         while $w.defined {
@@ -213,8 +241,48 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     }
 }
 
+#|( True when this press should be dropped as a duplicate of the last
+    accepted press: same button, same cell, inside the window. Widgets
+    that expose C<debounce-ms> choose their own window (0 disables);
+    everything else gets the DUPLICATE-PRESS-MS floor, so a driver
+    double-fire can't reach ANY widget twice — including click-count
+    consumers, where the duplicate would otherwise register as a
+    phantom double-click. The window is keyed on the cell rather than
+    the widget: a duplicate that lands after the first press already
+    changed the layout (committed a dropdown, opened a modal) is still
+    the same physical click and still gets dropped. )
+method !suppress-duplicate-press($target, UInt:D $btn, Int:D $y, Int:D $x --> Bool) {
+    my UInt $window-ms = ($target.defined && $target.can('debounce-ms'))
+        ?? $target.debounce-ms.UInt
+        !! DUPLICATE-PRESS-MS;
+    return False unless $window-ms > 0;
+
+    my $now = now;
+    if %!last-accepted-press{$btn}:exists {
+        my %prev = %!last-accepted-press{$btn};
+        if %prev<abs-y> == $y
+            && %prev<abs-x> == $x
+            && ($now - %prev<time>).Num * 1000 < $window-ms {
+            return True;
+        }
+    }
+
+    %!last-accepted-press{$btn} = {
+        abs-y => $y,
+        abs-x => $x,
+        time  => $now,
+    };
+    False;
+}
+
 method !is-button-id(UInt $id --> Bool) {
     $id >= NCKEY_BUTTON1 && $id <= NCKEY_BUTTON11;
+}
+
+#| Wheel events ride the button encoding (4 = up, 5 = down) but are
+#| not clicks — see the wheel note in C<!dispatch-mouse>.
+method !is-wheel-id(UInt $id --> Bool) {
+    $id == NCKEY_BUTTON4 || $id == NCKEY_BUTTON5;
 }
 
 method !button-from-id(UInt $id --> UInt) {

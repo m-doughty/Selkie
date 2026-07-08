@@ -5,6 +5,54 @@ unit class Selkie::Trace;
 # The implementation avoids non-core dependencies so Selkie can emit
 # Chrome Trace JSON without adding JSON::Fast to the framework itself.
 
+=begin pod
+
+=head1 NAME
+
+Selkie::Trace - runtime span tracing (Chrome Trace JSON / slow-span JSONL)
+
+=head1 SYNOPSIS
+
+=begin code :lang<raku>
+
+Selkie::Trace.init(mode => 'trace', trace-path => $path);
+my $span = Selkie::Trace.enabled
+    ?? Selkie::Trace.start('widget.render', cat => 'render',
+        args => %(rows => 4))
+    !! Nil;
+# ... work ...
+$span.finish(ok => True) with $span;
+Selkie::Trace.shutdown;   # drains + writes the JSON tail
+
+=end code
+
+=head1 DESCRIPTION
+
+Three modes: C<off> (default — C<.enabled> is a state-var check and
+C<.start> returns the type object), C<slow> (synchronous JSONL of spans
+over their threshold — cheap enough for day-to-day use), and C<trace>
+(complete Chrome Trace capture — every span, for deliberate profiling
+sessions only).
+
+In C<trace> mode, events are enqueued lock-free on a C<Channel> and a
+dedicated writer thread owns all JSON serialization and file I/O, so
+span capture on hot paths costs an arg snapshot + a channel send, not
+a file write. C<shutdown>/C<reset> close the channel, join the writer,
+and only then append the JSON tail — the file is complete and valid
+once C<shutdown> returns. Producers racing shutdown lose their events
+(sends on the closed channel are swallowed), which is the intended
+"capture ends now" semantic.
+
+=head2 Span discipline
+
+Create spans B<after> any cheap early-return guard, never before: a
+method whose common case is a no-op (an idempotent destroy, an
+already-loaded load) must not emit an event that records nothing —
+per-frame no-op spans dominated a real capture at 27 events/frame
+before this rule.
+
+=end pod
+
 our class Span {
     has Str $.name is required;
     has Str $.cat = 'app';
@@ -32,6 +80,17 @@ my Int        $trace-events-written = 0;
 my Num        $global-slow-ms = 8e0;
 my %thresholds;
 my Bool       $closed = False;
+
+# Trace-mode writer thread. Producers hand fully-snapshotted event
+# Hashes to the channel (safe-args/safe-value run on the caller, so
+# mutable values are captured at span time); a single dedicated thread
+# owns all JSON serialization + file writes. Before this, every span
+# serialized + wrote inside the shared lock ON THE CALLING THREAD —
+# at ~27 events/frame (2026-07 capture) that was ~3ms of main-thread
+# time per frame while tracing. Slow mode stays synchronous: its
+# volume is thresholded and per-line flushing is the point.
+my Channel $trace-channel;
+my Thread  $trace-writer;
 
 method init(
     ::?CLASS:U:
@@ -65,6 +124,18 @@ method init(
         $parent.mkdir unless $parent.d;
         $trace-handle = $active-trace-path.IO.open(:w, :enc<utf8>);
         $trace-handle.print('{"traceEvents":[');
+        # Start the writer BEFORE the first instant so a single thread
+        # owns every event write after the header.
+        $trace-channel = Channel.new;
+        $trace-writer = Thread.start(
+            name => 'selkie-trace-writer',
+            :app_lifetime,
+            sub {
+                for $trace-channel.list -> %event {
+                    write-trace-event(%event);
+                }
+            },
+        );
         self.instant('trace/start', cat => 'trace', args => {
             mode => 'trace',
             pid  => $*PID,
@@ -72,8 +143,19 @@ method init(
     }
 }
 
+#|( Close the channel and join the writer so every queued event is on
+    disk, leaving the handle ready for the JSON tail. Callers hold
+    C<$lock>. Idempotent. )
+sub drain-trace-writer(--> Nil) {
+    with $trace-channel { .close }
+    with $trace-writer  { .finish }
+    $trace-channel = Channel;
+    $trace-writer  = Thread;
+}
+
 method reset(::?CLASS:U:) {
     $lock.protect: {
+        drain-trace-writer;
         if $trace-handle.defined {
             unless $closed {
                 $trace-handle.print('],"displayTimeUnit":"ms"}');
@@ -99,25 +181,30 @@ method reset(::?CLASS:U:) {
 method shutdown(::?CLASS:U:) {
     return if $closed;
 
+    # The shutdown marker rides the channel like any other event, so
+    # it lands after everything already queued; producers racing this
+    # point lose their events to the closed channel (their sends are
+    # try-guarded), which is the correct semantic for "capture ends
+    # now".
+    record-event({
+        name => 'trace/shutdown',
+        cat  => 'trace',
+        ph   => 'i',
+        s    => 't',
+        ts   => ts-us,
+        pid  => $*PID,
+        tid  => thread-id,
+        args => { pid => $*PID },
+    }) if $trace-channel.defined;
+
     $lock.protect: {
+        $closed = True;
+        drain-trace-writer;
         if $trace-handle.defined {
-            write-trace-event({
-                name => 'trace/shutdown',
-                cat  => 'trace',
-                ph   => 'i',
-                s    => 't',
-                ts   => ts-us,
-                pid  => $*PID,
-                tid  => thread-id,
-                args => { pid => $*PID },
-            });
-            $closed = True;
             $trace-handle.print('],"displayTimeUnit":"ms"}');
             $trace-handle.flush;
             $trace-handle.close;
             $trace-handle = IO::Handle;
-        } else {
-            $closed = True;
         }
 
         if $slow-handle.defined {
@@ -260,12 +347,19 @@ sub thread-id(--> Int) {
 }
 
 sub record-event(%event) {
-    $lock.protect: {
-        write-trace-event(%event.Hash)
-            if !$closed && $trace-handle.defined;
-    };
+    # Lock-free enqueue; the writer thread owns serialization + I/O.
+    # A send racing shutdown's channel close throws — swallowed, the
+    # event is simply outside the capture window.
+    return if $closed;
+    with $trace-channel {
+        try .send(%event.Hash);
+    }
 }
 
+# Runs ONLY on the writer thread — the header and the JSON tail are
+# printed directly by init/reset/shutdown strictly before the writer
+# starts / after it is joined, so the handle is single-writer and
+# needs no lock here.
 sub write-trace-event(%event) {
     return unless $trace-handle.defined;
     my $prefix = $trace-first-event ?? '' !! ',';

@@ -33,7 +33,7 @@ sub place(Selkie::Widget $w, :$abs-y!, :$abs-x!, :$rows!, :$cols!) {
     $w.set-viewport(:$abs-y, :$abs-x, :$rows, :$cols);
 }
 
-plan 15;
+plan 18;
 
 subtest "mouse-event-button extracts the 1-indexed button" => {
     plan 6;
@@ -291,6 +291,186 @@ subtest "internal mouse dispatch uses hit-test helper directly" => {
         ));
     }, 'mouse dispatch survives hit-test through internal helper';
     is $hit.hits, 1, 'click delivered to hit widget';
+};
+
+subtest "duplicate press on exposed debounced control is suppressed" => {
+    plan 3;
+    my class DispatchHarness does Selkie::App::Internal::Dispatch {
+        has $.root is rw;
+        has $.focused is rw;
+
+        method !active-modal() { Nil }
+        method focus($widget --> Nil) { $!focused = $widget }
+        method widget-attached($widget, $root --> Bool) { True }
+        method close-modal(--> Nil) { }
+        method !check-terminal-resize(--> Nil) { }
+        method dispatch-event-for-test(Selkie::Event $ev --> Nil) {
+            self!dispatch-event($ev);
+        }
+    }
+
+    my class DebouncedHit does Selkie::Widget {
+        has UInt $.debounce-ms = 120;
+        has Int $.hits is rw = 0;
+        has Bool $.park-on-hit = False;
+        method render() { self.clear-dirty }
+        method handle-event(Selkie::Event $ev --> Bool) {
+            if $ev.event-type ~~ MouseEvent && $ev.input-type == NCTYPE_PRESS {
+                $!hits++;
+                self.set-viewport(abs-y => 99, abs-x => 0, rows => 1, cols => 6)
+                    if $!park-on-hit;
+                return True;
+            }
+            False;
+        }
+    }
+
+    my $root = TestContainer.new;
+    my $under = DebouncedHit.new;
+    my $top = DebouncedHit.new(park-on-hit => True);
+    $root.add($under);
+    $root.add($top);
+    place($root, abs-y => 0, abs-x => 0, rows => 3, cols => 10);
+    place($under, abs-y => 0, abs-x => 0, rows => 1, cols => 6);
+    place($top, abs-y => 0, abs-x => 0, rows => 1, cols => 6);
+
+    my $h = DispatchHarness.new(root => $root);
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 1));
+    is $top.hits, 1, 'first click delivered to top debounced control';
+
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 1));
+    is $under.hits, 0, 'duplicate press does not fall through to exposed control';
+
+    sleep 0.15;
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 1));
+    is $under.hits, 1, 'press after debounce window reaches exposed control';
+};
+
+subtest "driver duplicate press is suppressed for plain widgets, real double-click survives" => {
+    plan 4;
+    my class DispatchHarness does Selkie::App::Internal::Dispatch {
+        has $.root is rw;
+        has $.focused is rw;
+
+        method !active-modal() { Nil }
+        method focus($widget --> Nil) { $!focused = $widget }
+        method widget-attached($widget, $root --> Bool) { True }
+        method close-modal(--> Nil) { }
+        method !check-terminal-resize(--> Nil) { }
+        method dispatch-event-for-test(Selkie::Event $ev --> Nil) {
+            self!dispatch-event($ev);
+        }
+    }
+
+    # No debounce-ms method — a ListView/Table stand-in that records
+    # each delivered press and its click-count annotation.
+    my class PlainHit does Selkie::Widget {
+        has Int $.hits is rw = 0;
+        has @.counts;
+        method render() { self.clear-dirty }
+        method handle-event(Selkie::Event $ev --> Bool) {
+            if $ev.event-type ~~ MouseEvent && $ev.input-type == NCTYPE_PRESS {
+                $!hits++;
+                @!counts.push($ev.click-count);
+                return True;
+            }
+            False;
+        }
+    }
+
+    my $root = TestContainer.new;
+    my $list = PlainHit.new;
+    $root.add($list);
+    place($root, abs-y => 0, abs-x => 0, rows => 3, cols => 10);
+    place($list, abs-y => 0, abs-x => 0, rows => 1, cols => 6);
+
+    my $h = DispatchHarness.new(root => $root);
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 2));
+    is $list.hits, 1, 'first press delivered to plain widget';
+
+    # Same cell, same drain — a terminal-driver duplicate, not a user
+    # double-click. Must not deliver, and must not become click-count 2.
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 2));
+    is $list.hits, 1, 'driver duplicate press suppressed for plain widget';
+
+    # A human double-click's second press arrives well past the
+    # duplicate window but inside the double-click window.
+    sleep 0.08;
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 2));
+    is $list.hits, 2, 'second click after duplicate window delivered';
+    is $list.counts.tail, 2, 'and still counts as a double-click';
+};
+
+subtest "wheel events are not clicks: no suppression, no capture" => {
+    plan 3;
+    my class DispatchHarness does Selkie::App::Internal::Dispatch {
+        has $.root is rw;
+        has $.focused is rw;
+
+        method !active-modal() { Nil }
+        method focus($widget --> Nil) { $!focused = $widget }
+        method widget-attached($widget, $root --> Bool) { True }
+        method close-modal(--> Nil) { }
+        method !check-terminal-resize(--> Nil) { }
+        method dispatch-event-for-test(Selkie::Event $ev --> Nil) {
+            self!dispatch-event($ev);
+        }
+    }
+
+    # A debounced control (Button stand-in) that also counts scroll
+    # deliveries: flick-scrolling a form must not lose wheel events
+    # to the control's press-debounce window.
+    my class DebouncedScrollable does Selkie::Widget {
+        has UInt $.debounce-ms = 120;
+        has Int $.scrolls is rw = 0;
+        has Int $.motions is rw = 0;
+        method render() { self.clear-dirty }
+        method handle-event(Selkie::Event $ev --> Bool) {
+            if $ev.event-type ~~ MouseEvent {
+                $!scrolls++ if $ev.id == NCKEY_SCROLL_UP
+                            || $ev.id == NCKEY_SCROLL_DOWN;
+                $!motions++ if $ev.id == NCKEY_MOTION;
+                return True;
+            }
+            False;
+        }
+    }
+
+    my $root = TestContainer.new;
+    my $ctl = DebouncedScrollable.new;
+    $root.add($ctl);
+    place($root, abs-y => 0, abs-x => 0, rows => 3, cols => 10);
+    place($ctl, abs-y => 0, abs-x => 0, rows => 1, cols => 6);
+
+    my $h = DispatchHarness.new(root => $root);
+    for ^3 {
+        $h.dispatch-event-for-test(mouse-event(
+            id => NCKEY_SCROLL_UP, input-type => NCTYPE_PRESS, y => 0, x => 3));
+    }
+    is $ctl.scrolls, 3,
+        'rapid same-cell wheel events all delivered over a debounced control';
+
+    # A wheel press must not seed drag capture: motion events with no
+    # real button held should keep returning early, not route to the
+    # last-scrolled widget.
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_MOTION, input-type => NCTYPE_PRESS, y => 0, x => 3));
+    is $ctl.motions, 0, 'motion after wheel press not captured';
+
+    # And a real press right after a wheel event still lands (wheel
+    # must not have seeded the duplicate-press bookkeeping either).
+    my $before = $ctl.scrolls;
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS, y => 0, x => 3));
+    $h.dispatch-event-for-test(mouse-event(
+        id => NCKEY_SCROLL_DOWN, input-type => NCTYPE_PRESS, y => 0, x => 3));
+    is $ctl.scrolls, $before + 1, 'wheel event after a click still delivered';
 };
 
 subtest "paste focus helper returns Bool, not method list" => {

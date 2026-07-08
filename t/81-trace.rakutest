@@ -3,7 +3,7 @@ use lib 'lib';
 
 use Selkie::Trace;
 
-plan 3;
+plan 4;
 
 sub tmp-path(Str:D $suffix --> Str) {
     $*TMPDIR.add("selkie-trace-{$*PID}-{now.Int}-$suffix").Str;
@@ -56,5 +56,40 @@ subtest "slow mode writes thresholded JSONL spans" => {
     my $jsonl = $path.IO.slurp;
     like $jsonl, /'slow.span'/, "slow file has span";
     like $jsonl, /'"dur_ms"'/, "slow file has duration";
+    $path.IO.unlink if $path.IO.e;
+};
+
+subtest "writer thread: multi-thread producers all land, shutdown drains" => {
+    plan 4;
+    # Trace-mode events are enqueued lock-free and written by one
+    # dedicated writer thread; shutdown must close the channel, JOIN
+    # the writer, and only then write the JSON tail — so a file read
+    # after shutdown contains every event produced from any thread,
+    # and stays structurally valid JSON.
+    my $path = tmp-path('writer.json');
+    Selkie::Trace.init(mode => 'trace', trace-path => $path);
+    my @workers = (^4).map: -> $w {
+        start {
+            for ^25 -> $i {
+                my $span = Selkie::Trace.start("worker.span",
+                    cat => 'test', args => %(worker => $w, i => $i));
+                $span.finish(ok => True);
+            }
+        }
+    };
+    await @workers;
+    Selkie::Trace.shutdown;
+
+    my $json = $path.IO.slurp;
+    my $count = +$json.comb('"worker.span"');
+    is $count, 100, 'all 100 events from 4 threads landed';
+    like $json, /'trace/shutdown'/, 'shutdown marker is present';
+    like $json, /'"displayTimeUnit"' \s* ':' \s* '"ms"' '}' $/,
+        'JSON tail written after the drain';
+    lives-ok {
+        my $span = Selkie::Trace.start('late.span', cat => 'test');
+        $span.finish(ok => True) with $span;
+        Selkie::Trace.instant('late.instant', cat => 'test');
+    }, 'producers racing past shutdown are safely dropped';
     $path.IO.unlink if $path.IO.e;
 };

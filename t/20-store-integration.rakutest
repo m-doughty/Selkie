@@ -9,11 +9,19 @@ class TestWidget does Selkie::Widget {
     method render() { self.clear-dirty }
 }
 
+class AutoSubWidget does Selkie::Widget {
+    method on-store-attached($store) {
+        self.once-subscribe('auto-sub', 'data');
+    }
+
+    method render() { self.clear-dirty }
+}
+
 class TestContainer does Selkie::Container {
     method render() { self!render-children; self.clear-dirty }
 }
 
-plan 10;
+plan 12;
 
 subtest "widget has no store by default" => {
     plan 1;
@@ -111,6 +119,51 @@ subtest "subscribe without store is safe" => {
     plan 1;
     my $w = TestWidget.new;
     lives-ok { $w.subscribe('x', 'path') }, "subscribe on storeless widget doesn't die";
+};
+
+subtest "once-subscribe without store does not reserve the id" => {
+    plan 2;
+    my $store = Selkie::Store.new;
+    my $w = TestWidget.new;
+
+    lives-ok { $w.once-subscribe('late-sub', 'data') },
+        "once-subscribe on storeless widget doesn't die";
+
+    $w.set-store($store);
+    $w.once-subscribe('late-sub', 'data');
+    is $store.subscription-count, 1, "same id can subscribe after store attach";
+};
+
+subtest "once subscriptions re-register when the attached store changes" => {
+    plan 6;
+    my $store-a = Selkie::Store.new;
+    my $store-b = Selkie::Store.new;
+    my $w = AutoSubWidget.new;
+
+    for $store-a, $store-b -> $store {
+        $store.register-handler('set-data', -> $s, %ev {
+            (db => { data => %ev<value> },);
+        });
+    }
+
+    $w.set-store($store-a);
+    is $store-a.subscription-count, 1, "initial store registered one subscription";
+
+    $w.set-store($store-a);
+    is $store-a.subscription-count, 1, "same-store reattach stays idempotent";
+
+    $w.set-store($store-b);
+    is $store-a.subscription-count, 0, "old store unsubscribed on store change";
+    is $store-b.subscription-count, 1, "new store registered the once subscription";
+
+    $w.clear-dirty;
+    $store-a.dispatch('set-data', value => 'old');
+    $store-a.tick;
+    nok $w.is-dirty, "old store no longer notifies the widget";
+
+    $store-b.dispatch('set-data', value => 'new');
+    $store-b.tick;
+    ok $w.is-dirty, "new store notifies the widget";
 };
 
 subtest "remove unsubscribes widget" => {

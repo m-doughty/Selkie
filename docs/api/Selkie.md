@@ -109,6 +109,11 @@ Multi-click
 
 Press events are annotated with their multiplicity in `$ev.click-count`: 1 for a single click, 2 for a double-click, 3 for a triple-click. The framework counts a press as a continuation of the previous click when it lands on the same cell with the same button within 300 ms. [Selkie::Widget::TextInput](Selkie--Widget--TextInput.md) uses double / triple click to select word / all; [Selkie::Widget::FileBrowser](Selkie--Widget--FileBrowser.md) uses double-click to descend into directories; [Selkie::Widget::ListView](Selkie--Widget--ListView.md) uses double-click to fire `on-activate`.
 
+Duplicate-press suppression
+---------------------------
+
+Terminal mouse drivers occasionally deliver two press events for one physical click. The dispatcher drops a press that repeats the previous one — same button, same cell — inside a suppression window, before click-to-focus, click counting, or delivery happen, so a driver double-fire can neither activate a control twice nor masquerade as a double-click. Widgets that expose a `debounce-ms` attribute (Button, Checkbox, Select — default 120 ms, `0` disables) choose their own window; every other widget gets a 40 ms floor — far below the ~80 ms of the fastest human double-click, so multi-click gestures are unaffected. Wheel events are exempt: they ride the button encoding but are not clicks, and flick-scrolling must never be throttled.
+
 Built-in widget behaviours
 --------------------------
 

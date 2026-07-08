@@ -6,7 +6,7 @@ use Selkie::Event;
 use Selkie::Test::Keys;
 use Notcurses::Native::Types;
 
-plan 14;
+plan 16;
 
 subtest "construction with defaults" => {
     plan 4;
@@ -122,4 +122,38 @@ subtest "keybind on checkbox works" => {
     $cb.on-key: 'ctrl+q', -> $ { $called = True };
     $cb.handle-event(key-event(id => 'q'.ord, modifiers => Set(Mod-Ctrl)));
     ok $called, "keybind fires";
+};
+
+subtest "default debounce collapses rapid user toggles" => {
+    plan 4;
+    my $cb = Selkie::Widget::Checkbox.new(label => 'Test');
+    my @values;
+    $cb.on-change.tap: -> $v { @values.push($v) };
+
+    $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
+    $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
+    ok $cb.checked, "rapid duplicate click leaves checkbox checked";
+    is @values.elems, 1, "duplicate click emits once";
+
+    sleep 0.15;
+    $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
+    nok $cb.checked, "click after debounce window toggles";
+
+    sleep 0.15;
+    $cb.set-focused(True);
+    $cb.handle-event(key-event(id => NCKEY_SPACE));
+    $cb.handle-event(key-event(id => NCKEY_SPACE));
+    is @values.elems, 3, "rapid duplicate key toggle emits once";
+};
+
+subtest "debounce-ms 0 allows every user toggle" => {
+    plan 2;
+    my $cb = Selkie::Widget::Checkbox.new(label => 'Test', debounce-ms => 0);
+    my $count = 0;
+    $cb.on-change.tap: -> $ { $count++ };
+
+    $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
+    $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
+    is $count, 2, "rapid clicks both emit when debounce disabled";
+    nok $cb.checked, "two rapid clicks toggle twice";
 };

@@ -269,6 +269,11 @@ method source-id(--> Str) { $!source-id }
 #| already loaded (and no RGBA source is active). Triggers a re-blit on
 #| the next render via the dirty cascade.
 method set-file(Str $path) {
+    # Same-path no-op BEFORE the span: guards above spans everywhere a
+    # no-op is the common case, or the tracer drowns in events that
+    # record nothing (the 2026-07 trace capture was 27 events/frame,
+    # dominated by exactly this pattern).
+    return if !$!rgba-buf.defined && $path eq ($!file // '');
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.set-file', cat => 'render',
             args => %(path => $path,
@@ -277,7 +282,6 @@ method set-file(Str $path) {
         !! Nil;
     my Bool $trace-changed = False;
     LEAVE { $span.finish(changed => $trace-changed) with $span; }
-    return if !$!rgba-buf.defined && $path eq ($!file // '');
     self!unload;
     $!rgba-buf  = Buf;
     $!rgba-w    = 0;
@@ -359,17 +363,19 @@ method clear-image() {
 }
 
 method !load() {
+    # Already-loaded is the per-render common case (render calls !load
+    # unconditionally) — return before any span so the tracer only
+    # records loads that do real ncvisual work.
+    return if $!loaded;
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.load', cat => 'render',
-            args => %(loaded => $!loaded,
-                      source_id => ($!source-id // ''),
+            args => %(source_id => ($!source-id // ''),
                       has_rgba => $!rgba-buf.defined.Bool,
                       file => ($!file // '')))
         !! Nil;
     my Str $trace-path = $!rgba-buf.defined ?? 'rgba' !! 'file';
-    my Bool $trace-ok = $!loaded;
+    my Bool $trace-ok = False;
     LEAVE { $span.finish(ok => $trace-ok, path => $trace-path) with $span; }
-    return if $!loaded;
     if $!rgba-buf.defined {
         # rows = height, rowstride = width × 4 (tightly packed), cols = width.
         # nativecast hands ncvisual_from_rgba the Buf's storage directly —
@@ -474,19 +480,20 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
 }
 
 method !unload() {
-    my $span = Selkie::Trace.enabled
-        ?? Selkie::Trace.start('image.unload', cat => 'render',
-            args => %(loaded => $!loaded,
-                      source_id => ($!source-id // '')))
-        !! Nil;
-    my Bool $trace-destroyed = False;
+    # Span only when there is a visual to destroy — unload is called
+    # from paths where nothing is loaded far more often than not
+    # (98% no-op in the 2026-07 trace capture).
     if $!visual {
+        my $span = Selkie::Trace.enabled
+            ?? Selkie::Trace.start('image.unload', cat => 'render',
+                args => %(loaded => $!loaded,
+                          source_id => ($!source-id // '')))
+            !! Nil;
         ncvisual_destroy($!visual);
         $!visual = NcvisualHandle;
-        $trace-destroyed = True;
+        $span.finish(destroyed => True) with $span;
     }
     $!loaded = False;
-    $span.finish(destroyed => $trace-destroyed) with $span;
 }
 
 #|( Tear down the current blit-plane and clear the cached state. Sets
@@ -502,14 +509,17 @@ method !unload() {
     the latter returns a Bool which is always defined, so C<without
     Bool> never fires the early-return. Subtle Raku gotcha. )
 method destroy-blit-plane(--> Nil) {
+    # No-blit no-op BEFORE the span. Parked image cards re-enter here on
+    # every layout pass (VBox/HBox park their zero-sized children each
+    # render), which made this the single largest span source in the
+    # 2026-07 capture — 138k events, 98.4% of them recording nothing.
+    return without $!blit-plane;
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.destroy-blit-plane', cat => 'render',
-            args => %(source_id => ($!source-id // ''),
-                      had_blit => $!blit-plane.defined.Bool))
+            args => %(source_id => ($!source-id // '')))
         !! Nil;
     my Bool $trace-destroyed = False;
     LEAVE { $span.finish(destroyed => $trace-destroyed) with $span; }
-    return without $!blit-plane;
     # Capture the blit plane's absolute screen rectangle BEFORE
     # destroying it. After destruction the handle is gone and notcurses
     # forgets the geometry, but the cells where the sprixel was painted
@@ -585,6 +595,10 @@ method destroy() {
 #| returning. The blit plane is created lazily on the first render
 #| that actually emits pixels.
 method render() {
+    # Unattached / parked widgets have no plane and nothing to record —
+    # exit before the span (half of all image.render events in the
+    # 2026-07 capture were this branch).
+    return without self.plane;
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.render', cat => 'render',
             args => %(source_id => ($!source-id // ''),
@@ -601,8 +615,6 @@ method render() {
             has_blit => $!blit-plane.defined.Bool,
             last_source_id => ($!last-source-id // '')) with $span;
     }
-    $trace-exit = 'no-plane';
-    return without self.plane;
     $trace-exit = 'start';
     ncplane_resize_simple(self.plane, self.rows, self.cols);
     ncplane_erase(self.plane);

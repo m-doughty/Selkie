@@ -1,6 +1,6 @@
 # Selkie 1.0 API Surface Audit
 
-Last updated: 2026-06-19.
+Last updated: 2026-06-25.
 
 This document classifies the currently shipped modules before the 1.0 API
 freeze. The default policy is minimum breakage: keep existing public-looking
@@ -71,6 +71,31 @@ attribute accessors as the intended facade surface:
 - Input/render helpers: `widget-at-in`, `detect-sprixel-bug-prone-terminal`,
   `force-refresh-sprixels`, `hot-hz`, `sprixel-refresh-idle-threshold`
 - Package helper: `Selkie::App::pick-frame-budget`
+
+## Contract Sweep Decisions
+
+Reviewed on 2026-06-25 without doing the full method/export inventory.
+The following names are deliberate enough to keep unless the final 1.0
+inventory finds a concrete production issue:
+
+- Keep `Selkie::Store.register-handler` for event handlers and
+  `register-fx` for effect handlers. The `fx` abbreviation matches the
+  store's re-frame vocabulary and has broad first-party/downstream usage.
+- Keep all four subscription entry points:
+  `subscribe`, `subscribe-path-callback`, `subscribe-computed`, and
+  `subscribe-with-callback`. The path forms are push-indexed; the computed
+  forms are pull-checked. The callback suffix names the side-effecting forms.
+- Keep `mark-dirty`, `mark-dirty-tree`, and `mark-screen-dirty`.
+  `mark-screen-dirty` is documented as the root-walk + descendant-cascade path,
+  not just another spelling of `mark-dirty`.
+- Keep the layout vocabulary split: `reposition` moves the local plane,
+  `set-viewport` updates absolute/visible viewport metadata from parent
+  layouts, and `handle-resize` is the terminal/layout resize cascade.
+- Keep current reviewed defaults: subscription change detection remains
+  structural by default with `:identity-check-only` as an opt-out; modal and
+  border `set-content` destroy old content by default; App title tmux wrapping
+  is opt-in; toast duration defaults to 2 seconds; async drain timeout defaults
+  to 5 seconds; mouse button handlers default to primary button 1.
 
 ## Stable But Opt-In
 
@@ -150,6 +175,8 @@ Defaulted UI slots added for the production-readiness cleanup:
 
 - `control-focused`
 - `selection`
+- `dropdown`
+- `dropdown-highlight`
 - `overlay-title`
 - `overlay-key`
 - `modal-backdrop`
@@ -178,12 +205,13 @@ on raw RGB constants.
 ## Event And Effect Names
 
 Public event/effect names are part of the 1.0 compatibility contract once
-documented. Before freezing, audit and document at least:
+documented. The core Store payload shapes are documented in
+`Selkie::Store` Pod as of 2026-06-25:
 
-- Focus events: `ui/focus-next`, `ui/focus-prev`
+- Focus events: `ui/focus`, `ui/focus-next`, `ui/focus-prev`
 - Built-in Store effects: `db`, `db-replace`, `db-delete`, `dispatch`, `async`
+- Error isolation event: `__effect-error`
 - Store effect names still to audit if/when they ship: `batch`, `tick`, `timer`
-- Error isolation events: `__effect-error`
 
 Avoid renames unless the current name is unsafe or materially misleading. If a
 rename is unavoidable, keep a compatibility alias through the final 0.x series

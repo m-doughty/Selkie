@@ -31,13 +31,15 @@ done-testing;
 DESCRIPTION
 ===========
 
-Three helpers for the common test patterns against [Selkie::Store](Selkie--Store.md):
+Four helpers for the common test patterns against [Selkie::Store](Selkie--Store.md):
 
   * `mock-store` — build a fresh store, optionally pre-populated with nested initial state
 
   * `dispatch-and-tick` — the dispatch + tick boilerplate in one call
 
   * `state-at` — splat-style read that's more readable than `$store.get-in(|@path)`
+
+  * `tick-until` — tick repeatedly until a condition holds, for asynchronous completion flows
 
 These aren't assertions themselves — use plain `is`, `is-deeply`, etc. around the returned values. That keeps the helpers composable and lets you use whatever Test:: style fits.
 
@@ -57,6 +59,18 @@ is state-at($store, 'active-tab'), 'servers', 'init picks a default tab';
 
 dispatch-and-tick($store, 'tab/select', name => 'logs');
 is state-at($store, 'active-tab'), 'logs', 'dispatch changed tab';
+```
+
+Waiting for an asynchronous completion
+--------------------------------------
+
+Handlers that hand work to another thread (a `start` block, an `async` effect, a database writer's `.then`) dispatch their completion event from that thread; it lands on a *later* tick. `tick-until` ticks and polls until the observable state change arrives:
+
+```raku
+dispatch-and-tick($store, 'thing/save-requested', thing => $thing);
+ok tick-until($store, {
+    !(state-at($store, 'ui', 'thing', 'saving') // False)
+}), 'save completed asynchronously';
 ```
 
 Subscribing a widget in a test
@@ -116,4 +130,17 @@ sub state-at(
 ```
 
 Splat-style deep read. Same semantics as `$store.get-in(|@path)` but easier on the eyes in tests: is state-at($store, 'app', 'count'), 5, 'incremented'; is state-at($store, 'counter'), 0, 'reset';
+
+### sub tick-until
+
+```raku
+sub tick-until(
+    Selkie::Store $store,
+    &done,
+    Int :$tries = 80,
+    Real :$delay = 0.025
+) returns Bool
+```
+
+Tick the store until `&done` returns true or `:tries` runs out. For flows whose completion event arrives from another thread (a `start` block, an `async` effect, a DB writer's `.then`): each round ticks the store — picking up any cross-thread dispatches — checks the condition, then sleeps `:delay` seconds. Returns the final truth of `&done`, so a timeout reports as a false assertion at the call site rather than a throw: dispatch-and-tick($store, 'thing/save-requested', ...); ok tick-until($store, { !(state-at($store, 'ui', 'thing', 'saving') // False) }), 'save completed';
 

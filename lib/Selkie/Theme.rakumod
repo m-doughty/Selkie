@@ -114,6 +114,8 @@ themes should override them when they need a fully custom palette.
 
 =item C<control-focused> — focused button/checkbox style
 =item C<selection> — selected text and caret inversion style
+=item C<input-ghost> — inline ghost-suggestion text in C<Selkie::Widget::TextInput>
+=item C<dropdown>, C<dropdown-highlight> — Select dropdown surface and cursor row
 =item C<overlay-title>, C<overlay-key> — modal/overlay headings and key names
 =item C<modal-backdrop> — dim plane behind modals
 =item C<toast> — default transient toast style
@@ -224,6 +226,25 @@ has Selkie::Style $.selection = Selkie::Style.new(
     bold => $!input-focused.bold || $!text-highlight.bold,
 );
 
+#|( Inline ghost-suggestion text painted after the caret by
+    C<Selkie::Widget::TextInput> when a C<suggest-provider> is set.
+    Foreground-only by default — the input merges this onto its own
+    style, so the field background shows through. Defaults to the
+    placeholder foreground, italicised. )
+has Selkie::Style $.input-ghost = Selkie::Style.new(
+    fg     => $!input-placeholder.fg // $!text-dim.fg,
+    italic => True,
+);
+
+#|( Select dropdown surface and normal row style. Defaults to C<input>
+    so existing themes keep the same compact-control background. )
+has Selkie::Style $.dropdown = $!input;
+
+#|( Select dropdown cursor row style. Defaults to C<text-highlight>
+    over the dropdown surface, preserving the surface background unless
+    a theme opts into a stronger cursor treatment. )
+has Selkie::Style $.dropdown-highlight = $!dropdown.merge($!text-highlight);
+
 #|( Modal and overlay title style. Defaults to focused border color. )
 has Selkie::Style $.overlay-title = $!border-focused;
 
@@ -302,6 +323,7 @@ method slot(Str:D $name --> Selkie::Style) {
         when 'input'             { return $!input }
         when 'input-focused'     { return $!input-focused }
         when 'input-placeholder' { return $!input-placeholder }
+        when 'input-ghost'       { return $!input-ghost }
         when 'scrollbar-track'   { return $!scrollbar-track }
         when 'scrollbar-thumb'   { return $!scrollbar-thumb }
         when 'divider'           { return $!divider }
@@ -309,6 +331,8 @@ method slot(Str:D $name --> Selkie::Style) {
         when 'tab-inactive'      { return $!tab-inactive }
         when 'control-focused'   { return $!control-focused }
         when 'selection'         { return $!selection }
+        when 'dropdown'          { return $!dropdown }
+        when 'dropdown-highlight' { return $!dropdown-highlight }
         when 'overlay-title'     { return $!overlay-title }
         when 'overlay-key'       { return $!overlay-key }
         when 'modal-backdrop'    { return $!modal-backdrop }
@@ -343,6 +367,7 @@ method default(--> Selkie::Theme) {
         input             => Selkie::Style.new(fg => 0xC0C0C0, bg => 0x24243E),
         input-focused     => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x2A2A4A),
         input-placeholder => Selkie::Style.new(fg => 0x606080, bg => 0x24243E, italic => True),
+        input-ghost       => Selkie::Style.new(fg => 0x606080, italic => True),
         scrollbar-track   => Selkie::Style.new(fg => 0x2A2A4A, bg => 0x1A1A2E),
         scrollbar-thumb   => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E),
         divider           => Selkie::Style.new(fg => 0x3A3A5A, bg => 0x1A1A2E),
@@ -350,6 +375,8 @@ method default(--> Selkie::Theme) {
         tab-inactive      => Selkie::Style.new(fg => 0x8080A0, bg => 0x1A1A2E),
         control-focused   => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True),
         selection         => Selkie::Style.new(fg => 0x1A1A2E, bg => 0xFFFFFF),
+        dropdown          => Selkie::Style.new(fg => 0xC0C0C0, bg => 0x24243E),
+        dropdown-highlight => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x24243E, bold => True),
         overlay-title     => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E, bold => True),
         overlay-key       => Selkie::Style.new(fg => 0xBB99FF, bg => 0x1A1A2E, bold => True),
         modal-backdrop    => Selkie::Style.new(fg => 0x404040, bg => 0x000000),

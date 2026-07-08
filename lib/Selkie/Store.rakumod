@@ -216,6 +216,61 @@ pairs.
 
 =item C<< async => { work => &fn, on-success => 'name', on-failure => 'name' } >> — run C<&fn> on a worker thread. On return, dispatch C<on-success> with a C<result> payload. On throw, dispatch C<on-failure> with an C<error> payload.
 
+=head2 Event and effect payload contracts
+
+Event names are C<Str:D>. C<dispatch($event, *%payload)> enqueues the
+event name plus exactly the named payload pairs the caller supplied.
+Handlers registered with C<register-handler> are called as
+C<&handler($store, %payload)> in registration order. Missing event
+handlers are a no-op.
+
+Handlers return effects. Each returned effect must be either a C<Pair>
+whose key is the effect name and whose value is the parameter payload,
+or an C<Associative> whose key/value pairs are effect names and
+parameter payloads. Effect parameter payloads must be C<Associative>;
+scalar payloads are rejected and routed through C<__effect-error>.
+Unknown effect names are ignored.
+
+Built-in effect payloads:
+
+=item C<db>: the payload itself is a Hash-shaped update tree. Nested
+Associatives are deep-merged into existing Associatives; any other
+value replaces the target key. Empty Associatives merge no keys.
+
+=item C<db-replace>: requires C<path> and C<value>. C<path> may be a
+Positional path or a single scalar key and must not be empty. Missing
+intermediate paths are created as Hashes. C<value> replaces the target
+subtree exactly.
+
+=item C<db-delete>: requires non-empty C<path>, with the same path shape
+as C<db-replace>. Missing paths are ignored. Existing target keys are
+deleted.
+
+=item C<dispatch>: requires C<event>. All other keys are forwarded as
+the payload for that queued event.
+
+=item C<async>: requires C<work>, a Callable run on a worker thread.
+C<on-success> is optional; when present it receives a payload with
+C<result>. C<on-failure> is optional; when present it receives a
+payload with C<error> (a Str), C<exception> (the original exception
+object), and C<backtrace> (a Str).
+
+Effect handler exceptions and event handler exceptions do not escape the
+dispatch loop. They enqueue C<__effect-error> unless the failing event is
+already C<__effect-error>. Its payload is:
+
+=item C<effect-name> — the effect name, or C<event-handler[$event]> for
+an event-handler exception
+
+=item C<error> — the exception message
+
+=item C<exception> — the original exception object
+
+=item C<backtrace> — the full backtrace string when available
+
+=item C<params> — the effect params, or the original event payload for
+event-handler exceptions
+
 =head2 Custom effects
 
 Register your own with C<register-fx> for repeated side effects that
@@ -240,9 +295,14 @@ $store.register-handler('task/deleted', -> $st, %ev {
 
 =head1 SUBSCRIPTIONS
 
-Three kinds, chosen by what you want to do on change:
+Four kinds, chosen by what you want to do on change:
 
 =item C<subscribe($id, @path, $widget)> — watch a state path. The widget is marked dirty when the value at that path changes. Simplest form.
+
+=item C<subscribe-path-callback($id, @path, &callback, $widget)> — watch
+a state path and call C<&callback($new-value)> when it changes.
+Push-based like C<subscribe>; use this when the path itself is the
+derived value and you need a side effect as well as a dirty mark.
 
 =item C<subscribe-computed($id, &compute, $widget)> — watch a derived value. Runs C<&compute> every tick; marks the widget dirty when the return value changes.
 
@@ -1295,25 +1355,26 @@ method !value-digest($v, Int $depth = 0 --> Str) {
     This replaces the old snapshot-and-C<eqv> machinery with the same
     observable behaviour but a flat C<.WHICH>-token string compare. )
 method !sub-changed(%sub, $current --> Bool) {
-    my $span = Selkie::Trace.enabled
-        ?? Selkie::Trace.start('store.subscription.digest', cat => 'store',
-            args => %(type => (%sub<type> // ''), deep => (%sub<deep> // False)))
-        !! Nil;
     my $primed = %sub<last-digest>:exists;
     unless %sub<deep> {
+        # Short-circuit BEFORE any span: this is the per-sub per-tick
+        # hot path (identity-check-only subs during streaming), and a
+        # span here recorded nothing but its own overhead — two events
+        # per sub per event-tick in the 2026-07 capture.
         if $primed && $current === %sub<last-raw> {
-            with $span {
-                .finish(short_circuit => True, changed => False);
-            }
             return False;
         }
         %sub<last-raw> = $current;
     }
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.subscription.digest', cat => 'store',
+            args => %(type => (%sub<type> // ''), deep => (%sub<deep> // False)))
+        !! Nil;
     my $digest = self!value-digest($current);
     my $changed = !$primed || $digest ne %sub<last-digest>;
     %sub<last-digest> = $digest;
     with $span {
-        .finish(short_circuit => False, changed => $changed);
+        .finish(changed => $changed);
     }
     $changed;
 }
@@ -1401,7 +1462,17 @@ method drain-async(:$timeout = 5) {
         @!async-effects = ();
     }
     return unless @snapshot;
+    # Spanned: this await (bounded by :$timeout) is part of app
+    # shutdown — without the span, a slow quit can't be attributed
+    # between effect draining and the app's own teardown.
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('store.drain-async', cat => 'store',
+            args => %(pending => @snapshot.elems, timeout_s => $timeout.Num))
+        !! Nil;
     await Promise.anyof(Promise.allof(@snapshot), Promise.in($timeout));
+    $span.finish(
+        drained => ?(@snapshot.grep({ .status !~~ Planned }).elems == @snapshot.elems),
+    ) with $span;
 }
 
 method !report-async-failure(Str $message, Str $backtrace) {

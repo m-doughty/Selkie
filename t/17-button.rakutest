@@ -6,7 +6,7 @@ use Selkie::Event;
 use Selkie::Test::Keys;
 use Notcurses::Native::Types;
 
-plan 15;
+plan 16;
 
 subtest "construction" => {
     plan 3;
@@ -156,9 +156,32 @@ subtest "primary click fires on-press supply" => {
     ok $pressed, 'on-press fired from primary click';
 };
 
-subtest "debounce-ms default 0 lets every click through" => {
-    plan 1;
+subtest "debounce-ms default collapses rapid clicks" => {
+    plan 2;
     my $b = Selkie::Widget::Button.new(label => 'OK');
+    my $count = 0;
+    $b.on-press.tap: -> $ { $count++ };
+    $b.handle-event(
+        mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS,
+                    click-count => 1)
+    );
+    $b.handle-event(
+        mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS,
+                    click-count => 1)
+    );
+    is $count, 1, 'second rapid click suppressed by default';
+
+    sleep 0.15;
+    $b.handle-event(
+        mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS,
+                    click-count => 1)
+    );
+    is $count, 2, 'click after default window emits';
+};
+
+subtest "debounce-ms 0 lets every click through" => {
+    plan 1;
+    my $b = Selkie::Widget::Button.new(label => 'OK', debounce-ms => 0);
     my $count = 0;
     $b.on-press.tap: -> $ { $count++ };
     for ^3 {
@@ -167,7 +190,7 @@ subtest "debounce-ms default 0 lets every click through" => {
                         click-count => 1)
         );
     }
-    is $count, 3, 'three clicks → three emits with debounce-ms=0';
+    is $count, 3, 'three clicks -> three emits with debounce-ms=0';
 };
 
 subtest "debounce-ms collapses rapid emits" => {

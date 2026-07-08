@@ -22,7 +22,7 @@ $cb.on-change.tap: -> Bool $checked {
 DESCRIPTION
 ===========
 
-Renders as `[x] label` when checked, `[ ] label` when unchecked. Space or Enter toggles the state, as does a primary mouse click on any cell of the checkbox row.
+Renders as `[x] label` when checked, `[ ] label` when unchecked. Space or Enter toggles the state, as does a primary mouse click on any cell of the checkbox row. User activation is debounced by default so duplicate terminal press events from one physical click do not flip the checkbox twice.
 
 `set-checked` is idempotent — passing the current value is a no-op and doesn't emit on `on-change`. Safe to call from a store subscription without causing feedback loops.
 
@@ -57,6 +57,10 @@ SEE ALSO
 ### has Str $.label
 
 The label displayed after the `[x]` / `[ ]` indicator. Required.
+
+### has UInt $.debounce-ms
+
+Reject user toggles that arrive within this many milliseconds of the previous accepted user toggle. Defaults to 120ms to collapse duplicate mouse press events and repeat-key bursts. Set to 0 to allow every user activation. Direct `toggle` and `set-checked` calls remain immediate for programmatic state changes.
 
 ### method checked
 

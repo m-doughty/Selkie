@@ -2,12 +2,20 @@ use Test;
 use lib 'lib';
 
 use Selkie::Widget::Select;
+use Selkie::Widget;
 use Selkie::Event;
+use Selkie::EffectiveBounds;
 use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 22;
+LEAVE set-terminal-viewport-provider(-> { (1_000, 1_000) });
+
+class ParentStub does Selkie::Widget {
+    method render() { self.clear-dirty }
+}
+
+plan 31;
 
 subtest "construction with defaults" => {
     plan 5;
@@ -230,4 +238,154 @@ subtest "max-visible can be configured" => {
     plan 1;
     my $s = Selkie::Widget::Select.new(max-visible => 4);
     is $s.max-visible, 4, "max-visible set to 4";
+};
+
+subtest "default debounce prevents rapid mouse retoggle" => {
+    plan 3;
+    my $s = Selkie::Widget::Select.new;
+    $s.set-items(<Alpha Beta>);
+    $s.set-viewport(abs-y => 0, abs-x => 0, rows => 1, cols => 10);
+
+    $s.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 0, x => 0));
+    ok $s.is-open, "first click opens dropdown";
+    $s.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 0, x => 0));
+    ok $s.is-open, "rapid duplicate click does not close dropdown";
+
+    sleep 0.15;
+    $s.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 0, x => 0));
+    nok $s.is-open, "click after debounce window toggles closed";
+};
+
+subtest "default debounce prevents rapid keyboard open-and-commit" => {
+    plan 2;
+    my $s = Selkie::Widget::Select.new;
+    $s.set-items(<Alpha Beta>);
+    $s.set-focused(True);
+
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    ok $s.is-open, "rapid duplicate Enter leaves dropdown open";
+
+    sleep 0.15;
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    nok $s.is-open, "Enter after debounce window commits/closes";
+};
+
+subtest "debounce-ms 0 lets rapid activation through" => {
+    plan 1;
+    my $s = Selkie::Widget::Select.new(debounce-ms => 0);
+    $s.set-items(<Alpha Beta>);
+    $s.set-focused(True);
+
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    nok $s.is-open, "rapid Enter opens then closes when debounce disabled";
+};
+
+subtest "dropdown overlay opens below when it fits" => {
+    plan 4;
+    set-terminal-viewport-provider(-> { (10, 80) });
+    my $s = Selkie::Widget::Select.new(max-visible => 4);
+    $s.set-items(<Alpha Beta Gamma Delta>);
+    $s.set-viewport(abs-y => 2, abs-x => 5, rows => 1, cols => 12);
+    $s.open;
+    ok $s.claims-overlay-at(3, 5), "first dropdown row is below control";
+    ok $s.claims-overlay-at(6, 5), "last visible row is below control";
+    nok $s.claims-overlay-at(1, 5), "does not claim above when below fits";
+    nok $s.claims-overlay-at(7, 5), "does not claim past visible rows";
+};
+
+subtest "dropdown overlay opens upward when bottom space is tighter" => {
+    plan 5;
+    set-terminal-viewport-provider(-> { (10, 80) });
+    my $s = Selkie::Widget::Select.new(max-visible => 4);
+    $s.set-items(<Alpha Beta Gamma Delta>);
+    $s.set-viewport(abs-y => 8, abs-x => 5, rows => 1, cols => 12);
+    $s.open;
+    ok $s.claims-overlay-at(4, 5), "first dropdown row is above control";
+    ok $s.claims-overlay-at(7, 5), "last visible row is above control";
+    nok $s.claims-overlay-at(9, 5), "does not claim rows below the control";
+    ok $s.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 6, x => 6)),
+        "mouse click in upward dropdown is consumed";
+    is $s.selected, 2, "upward dropdown click maps to the correct option";
+};
+
+subtest "long dropdown caps to available space and remains scrollable" => {
+    plan 4;
+    set-terminal-viewport-provider(-> { (6, 80) });
+    my $s = Selkie::Widget::Select.new(max-visible => 10);
+    $s.set-items(<A B C D E F G H>);
+    $s.set-viewport(abs-y => 2, abs-x => 0, rows => 1, cols => 10);
+    $s.set-focused(True);
+    $s.open;
+    ok $s.claims-overlay-at(3, 0), "capped dropdown starts below control";
+    ok $s.claims-overlay-at(5, 0), "uses available rows to terminal bottom";
+    nok $s.claims-overlay-at(6, 0), "does not claim past terminal bottom";
+    $s.handle-event(key-event(id => NCKEY_END));
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    is $s.selected, 7, "keyboard can scroll to and select hidden options";
+};
+
+subtest "ordinary fixed-height parent does not clip dropdown overlay" => {
+    plan 5;
+    set-terminal-viewport-provider(-> { (30, 80) });
+    my $parent = ParentStub.new;
+    $parent.resize(2, 80);
+    $parent.set-viewport(abs-y => 0, abs-x => 0, rows => 2, cols => 80);
+
+    my $s = Selkie::Widget::Select.new(max-visible => 5);
+    $s.parent = $parent;
+    $s.set-items(<A B C D E>);
+    $s.resize(1, 10);
+    $s.set-viewport(abs-y => 1, abs-x => 2, rows => 1, cols => 10);
+    $s.open;
+
+    ok $s.claims-overlay-at(2, 2), "first dropdown row escapes below parent row";
+    ok $s.claims-overlay-at(6, 2), "last visible row is based on terminal space";
+    nok $s.claims-overlay-at(7, 2), "does not claim past max-visible rows";
+    ok $s.handle-event(mouse-event(id => NCKEY_BUTTON1, y => 4, x => 3)),
+        "mouse click in escaped dropdown is consumed";
+    is $s.selected, 2, "escaped dropdown click maps to the correct option";
+};
+
+subtest "dropdown ignores unsized parent rows and uses terminal viewport" => {
+    plan 4;
+    set-terminal-viewport-provider(-> { (30, 80) });
+    my $parent = ParentStub.new;
+    $parent.set-viewport(abs-y => 0, abs-x => 0, rows => 12, cols => 80);
+
+    my $s = Selkie::Widget::Select.new(max-visible => 3);
+    $s.parent = $parent;
+    $s.set-items(<A B C>);
+    $s.resize(1, 10);
+    $s.set-viewport(abs-y => 5, abs-x => 2, rows => 1, cols => 10);
+    $s.open;
+
+    ok $s.claims-overlay-at(6, 2), "first dropdown row is below control";
+    ok $s.claims-overlay-at(8, 2), "last row uses terminal viewport height";
+    nok $s.claims-overlay-at(4, 2), "does not incorrectly flip upward";
+    nok $s.claims-overlay-at(9, 2), "does not claim past visible rows";
+};
+
+subtest "long dropdown caps to terminal and remains scrollable in a short parent" => {
+    plan 4;
+    set-terminal-viewport-provider(-> { (6, 80) });
+    my $parent = ParentStub.new;
+    $parent.resize(4, 80);
+    $parent.set-viewport(abs-y => 0, abs-x => 0, rows => 4, cols => 80);
+
+    my $s = Selkie::Widget::Select.new(max-visible => 10);
+    $s.parent = $parent;
+    $s.set-items(<A B C D E F G H>);
+    $s.resize(1, 10);
+    $s.set-viewport(abs-y => 1, abs-x => 2, rows => 1, cols => 10);
+    $s.set-focused(True);
+    $s.open;
+
+    ok $s.claims-overlay-at(2, 2), "capped dropdown starts below control";
+    ok $s.claims-overlay-at(5, 2), "uses available terminal rows";
+    nok $s.claims-overlay-at(6, 2), "does not claim past terminal bottom";
+    $s.handle-event(key-event(id => NCKEY_END));
+    $s.handle-event(key-event(id => NCKEY_ENTER));
+    is $s.selected, 7, "keyboard can scroll to hidden options in terminal-capped menu";
 };

@@ -20,9 +20,11 @@ $ok.on-press.tap: -> $ { $app.store.dispatch('form/save') };
 
 Emits on its C<on-press> Supply when the user presses C<Enter> or
 C<Space> while focused, or when they primary-click anywhere on the
-button. Highlights visually while focused. The click path also takes
-focus first (via L<Selkie::App>'s click-to-focus), so a mouse-driven
-press leaves the button in the same state a keyboard press would.
+button. User activation is debounced by default so duplicate terminal
+press events from one physical click do not fire the action twice.
+Highlights visually while focused. The click path also takes focus
+first (via L<Selkie::App>'s click-to-focus), so a mouse-driven press
+leaves the button in the same state a keyboard press would.
 
 Focusable by default (no need to pass C<focusable => True>). The label
 is immutable after construction — build a new button if you need
@@ -31,21 +33,20 @@ different text.
 =head2 Debouncing accidental double-clicks
 
 Mouse drivers and the terminal layer occasionally deliver two presses
-for a single physical click. For buttons whose activation has visible
-side effects (adding a row, kicking off a job, posting a request),
-pass C<:debounce-ms> to throttle the C<on-press> emit:
+for a single physical click. Buttons default to C<120ms> of activation
+debounce. Pass C<:debounce-ms> to tune or disable it:
 
 =begin code :lang<raku>
 
 my $add = Selkie::Widget::Button.new(
     label       => '+ Add row',
     sizing      => Sizing.fixed(14),
-    debounce-ms => 120,    # collapse press emits within 120ms
+    debounce-ms => 200,    # collapse press emits within 200ms
 );
 
 =end code
 
-The default of C<0> leaves existing buttons unchanged.
+Pass C<debounce-ms => 0> only when every repeated press must emit.
 
 =head1 EXAMPLES
 
@@ -90,13 +91,10 @@ has Bool $!focused = False;
 has Supplier $!press-supplier = Supplier.new;
 
 #|( Reject press emits that arrive within this many milliseconds of the
-    previous emit. 0 (default) leaves every press through — the existing
-    contract for every consumer that doesn't opt in. Set on buttons
-    whose activation is destructive or stateful enough that a stray
-    second click would surprise the user (typical mouse-click double-
-    fire, repeat-key bursts). Applies uniformly to mouse and keyboard
-    activation paths. )
-has UInt $.debounce-ms = 0;
+    previous emit. Defaults to 120ms to collapse duplicate terminal
+    press events and repeat-key bursts. Set to 0 to let every press
+    through. Applies uniformly to mouse and keyboard activation paths. )
+has UInt $.debounce-ms = 120;
 has Instant $!last-press;
 
 submethod TWEAK() {

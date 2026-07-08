@@ -110,6 +110,10 @@ These slots are used by controls and framework overlays. They default from the r
 
   * `selection` — selected text and caret inversion style
 
+  * `input-ghost` — inline ghost-suggestion text in `Selkie::Widget::TextInput`
+
+  * `dropdown`, `dropdown-highlight` — Select dropdown surface and cursor row
+
   * `overlay-title`, `overlay-key` — modal/overlay headings and key names
 
   * `modal-backdrop` — dim plane behind modals
@@ -220,6 +224,18 @@ Focused button / checkbox style. Defaults to `tab-active` so existing themes inh
 ### has Selkie::Style $.selection
 
 Text-selection and caret style. Defaults to a reverse-like style based on focused input colors.
+
+### has Selkie::Style $.input-ghost
+
+Inline ghost-suggestion text painted after the caret by `Selkie::Widget::TextInput` when a `suggest-provider` is set. Foreground-only by default — the input merges this onto its own style, so the field background shows through. Defaults to the placeholder foreground, italicised.
+
+### has Selkie::Style $.dropdown
+
+Select dropdown surface and normal row style. Defaults to `input` so existing themes keep the same compact-control background.
+
+### has Selkie::Style $.dropdown-highlight
+
+Select dropdown cursor row style. Defaults to `text-highlight` over the dropdown surface, preserving the surface background unless a theme opts into a stronger cursor treatment.
 
 ### has Selkie::Style $.overlay-title
 

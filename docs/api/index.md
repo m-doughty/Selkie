@@ -103,3 +103,7 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::Test::Snapshot](Selkie--Test--Snapshot.md)
 - [Selkie::Test::Snapshot::Harness](Selkie--Test--Snapshot--Harness.md)
 
+## Other
+
+- [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md)
+

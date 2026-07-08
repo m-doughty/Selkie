@@ -4,6 +4,7 @@ use lib 'lib';
 use Selkie::Widget;
 use Selkie::Container;
 use Selkie::Widget::Border;
+use Selkie::Style;
 
 class TestWidget does Selkie::Widget {
     method render() { self.clear-dirty }
@@ -13,7 +14,7 @@ class TestContainer does Selkie::Container {
     method render() { self!render-children; self.clear-dirty }
 }
 
-plan 14;
+plan 15;
 
 subtest "construction defaults" => {
     plan 3;
@@ -66,6 +67,20 @@ subtest "set-has-focus" => {
     $b.clear-dirty;
     $b.set-has-focus(True);
     nok $b.is-dirty, "no-op when same value";
+};
+
+subtest "style override marks dirty and can be cleared" => {
+    plan 3;
+    my $b = Selkie::Widget::Border.new;
+    my $style = Selkie::Style.new(fg => 0xFF0000, bold => True);
+    $b.clear-dirty;
+    $b.set-style-override($style);
+    ok $b.is-dirty, "setting style override marks border dirty";
+    $b.clear-dirty;
+    $b.clear-style-override;
+    ok $b.is-dirty, "clearing style override marks border dirty";
+    ok $b.can('clear-style-override'),
+        "clear-style-override remains part of the public API";
 };
 
 subtest "focus-from-store defaults to True" => {

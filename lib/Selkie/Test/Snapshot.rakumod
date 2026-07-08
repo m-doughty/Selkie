@@ -369,6 +369,23 @@ END {
 
 # --- Rendering ------------------------------------------------------------
 
+sub raise-active-overlays($w --> Nil) {
+    return unless $w.defined;
+
+    if $w.can('children') {
+        for $w.children -> $child {
+            raise-active-overlays($child);
+        }
+    }
+
+    if $w.can('content') {
+        my $content = $w.content;
+        raise-active-overlays($content) if $content.defined;
+    }
+
+    $w.raise-active-overlay if $w.can('raise-active-overlay');
+}
+
 #|( Render a widget to a plain-text string via a shared headless notcurses
     instance. Returns the rendered cells row-by-row, joined with newlines.
     Trailing whitespace on each line is stripped, and trailing blank
@@ -405,6 +422,7 @@ sub render-to-string(Selkie::Widget $widget,
     $widget.init-plane($stdplane, y => 0, x => 0, :$rows, :$cols);
     $widget.set-viewport(abs-y => 0, abs-x => 0, :$rows, :$cols);
     $widget.render;
+    raise-active-overlays($widget);
 
     # Composite the pile. Container widgets render their children onto
     # separate subplanes — individual planes only show what was drawn
