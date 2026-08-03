@@ -2,8 +2,10 @@ use Test;
 use lib 'lib';
 
 use Selkie::Sizing;
+use Selkie::Widget;
+use Selkie::Layout::Allocate;
 
-plan 6;
+plan 8;
 
 subtest "fixed sizing" => {
     plan 2;
@@ -43,4 +45,40 @@ subtest "fixed zero" => {
     plan 1;
     my $s = Sizing.fixed(0);
     is $s.value, 0, "zero is valid";
+};
+
+# --- Sizing on the cross axis -------------------------------------
+#
+# `Widget.cross-sizing` reuses this exact type for the axis a box does
+# *not* stack on. The model itself is unchanged — the same immutable
+# Sizing object is legal on both axes at once — but flex means
+# something slightly different there: with no siblings to share
+# leftovers with, it resolves to the whole extent. See
+# t/91-cross-align for the full resolution table.
+
+class CrossKid does Selkie::Widget {
+    method render() { self.clear-dirty }
+}
+
+subtest "one Sizing object can drive both axes" => {
+    plan 4;
+    my $s = Sizing.fixed(6);
+    my $k = CrossKid.new(sizing => $s, cross-sizing => $s);
+    ok $k.sizing === $k.cross-sizing, "the same instance serves both axes";
+    is resolve-cross-extent($k, 40), 6, "…resolving to 6 on the cross axis";
+    is $k.sizing.mode, SizeFixed, "the shared object is not mutated by resolution";
+    is $k.sizing.value, 6, "…in mode or value";
+};
+
+subtest "flex on the cross axis means fill, not a share" => {
+    plan 3;
+    # On the main axis flex(1) beside flex(1) gets half. On the cross
+    # axis there is nothing to divide, so it fills — the same answer an
+    # undefined cross-sizing gives.
+    is resolve-cross-extent(CrossKid.new(cross-sizing => Sizing.flex), 30), 30,
+        "flex fills the cross extent";
+    is resolve-cross-extent(CrossKid.new(cross-sizing => Sizing.flex(2)), 30), 30,
+        "the flex factor is irrelevant there";
+    is resolve-cross-extent(CrossKid.new, 30), 30,
+        "…matching the undefined default";
 };

@@ -106,7 +106,7 @@ subtest "set-viewport rejects pathological Int values via safe-coord gate" => {
     plan 8;
     # Regression: a MoarVM spesh mis-specialisation upstream can leave
     # the Int slot holding a multi-thousand-bit bigint (see the
-    # memoization-revert note in App::Cairn::View::TaskRow). The
+    # memoization-revert note in App::Mindmoor::View::TaskRow). The
     # renderer must not crash. Earlier behavior was "store the big
     # value and rely on boxed-Int dispatch to keep the comparison
     # working" — but that left the assignment site (line 427's

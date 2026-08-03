@@ -45,6 +45,7 @@ method !show-toast(Str:D $message, Num :$duration = 2e0 --> Nil) {
         $!toast = Selkie::Widget::Toast.new;
         $!toast.attach(self.stdplane, rows => $rows, cols => $cols);
     }
+    self!sync-toast-fade($!toast);
     $!toast.resize-screen($rows, $cols);
     $!toast.show($message, :$duration);
 
@@ -55,6 +56,25 @@ method !show-toast(Str:D $message, Num :$duration = 2e0 --> Nil) {
     my Int  $strip-y    = ($rows - $strip-rows).Int max 0;
     self!park-images-in-rect(:abs-y($strip-y), :abs-x(0),
         :rows($strip-rows), :cols($cols));
+}
+
+# Bring `$toast`'s fade wiring in line with the app's `animate-toast`
+# flag. Read on every show rather than once at construction so
+# `set-animate-toast` is honoured in both directions without the widget
+# having to watch the app.
+#
+# Takes the toast explicitly (rather than reading `$!toast`) so the
+# decision is drivable from a test that has no terminal to attach a
+# real toast to. With the flag off — the default — `!tween-group` is
+# never touched, so an app that never animates allocates no group and
+# registers no per-frame ticker.
+method !sync-toast-fade(Selkie::Widget::Toast:D $toast --> Nil) {
+    if self.animate-toast {
+        $toast.enable-fade(self!tween-group) unless $toast.fade-enabled;
+    } elsif $toast.fade-enabled {
+        $toast.disable-fade;
+    }
+    Nil;
 }
 
 method !maybe-unpark-toast(Bool $just-hidden --> Nil) {

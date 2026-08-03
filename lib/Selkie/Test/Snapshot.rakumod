@@ -422,6 +422,11 @@ sub render-to-string(Selkie::Widget $widget,
     $widget.init-plane($stdplane, y => 0, x => 0, :$rows, :$cols);
     $widget.set-viewport(abs-y => 0, abs-x => 0, :$rows, :$cols);
     $widget.render;
+    # Same greyscale post-pass the render loop runs, so a snapshot of a
+    # disabled widget shows what the app would show. Descendants are
+    # greyed by their own container's hook during the render above;
+    # this covers the widget handed in, which nothing else renders.
+    $widget.apply-disabled-effect if $widget.disabled;
     raise-active-overlays($widget);
 
     # Composite the pile. Container widgets render their children onto

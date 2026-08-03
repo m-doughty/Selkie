@@ -1,0 +1,35 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+········
+········
+········
+--- styles ---
+ABCDEFGH
+IJKLMNOP
+QRSTUVWX
+--- legend ---
+.: (default)
+A: fg=#808080 bg=#000000
+B: fg=#808080 bg=#240000
+C: fg=#808080 bg=#490000
+D: fg=#808080 bg=#6D0000
+E: fg=#808080 bg=#920000
+F: fg=#808080 bg=#B60000
+G: fg=#808080 bg=#DB0000
+H: fg=#808080 bg=#FF0000
+I: fg=#808080 bg=#000080
+J: fg=#808080 bg=#24126D
+K: fg=#808080 bg=#49245B
+L: fg=#808080 bg=#6D3749
+M: fg=#808080 bg=#924937
+N: fg=#808080 bg=#B65B24
+O: fg=#808080 bg=#DB6D12
+P: fg=#808080 bg=#FF8000
+Q: fg=#808080 bg=#0000FF
+R: fg=#808080 bg=#2424DB
+S: fg=#808080 bg=#4949B6
+T: fg=#808080 bg=#6D6D92
+U: fg=#808080 bg=#92926D
+V: fg=#808080 bg=#B6B649
+W: fg=#808080 bg=#DBDB24
+X: fg=#808080 bg=#FFFF00

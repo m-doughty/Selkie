@@ -14,7 +14,7 @@ class StubKid does Selkie::Widget {
     method render() { self.clear-dirty }
 }
 
-plan 7;
+plan 8;
 
 subtest "all-fixed children fit exactly" => {
     plan 4;
@@ -116,4 +116,29 @@ subtest "zero available → all allocations zero" => {
     is @a[1], 0, "percent gets nothing";
     is @a[2], 0, "flex gets nothing";
     is sum(@a),0, "total is zero";
+};
+
+subtest "gap 0 is a no-op across every scenario above" => {
+    # Property check over the same inputs the subtests above pin
+    # exact numbers for: adding the gap parameter must not have
+    # perturbed a single allocation on the gap-free path. Every caller
+    # in the framework (and downstream) omits :gap, so a discrepancy
+    # here would move every golden in the distro.
+    my @scenarios =
+        'all-fixed exact fit'  => ((Sizing.fixed(3), Sizing.fixed(4), Sizing.fixed(3)), 10),
+        'all-fixed overflow'   => ((Sizing.fixed(6), Sizing.fixed(8), Sizing.fixed(4)), 10),
+        'fixed+percent+flex'   => ((Sizing.fixed(2), Sizing.percent(20),
+                                    Sizing.flex(1), Sizing.flex(1)), 50),
+        'rounding remainder'   => ((Sizing.flex(1), Sizing.flex(1), Sizing.flex(1)), 10),
+        'even split'           => ((Sizing.flex(1), Sizing.flex(1)), 12),
+        'weighted flex'        => ((Sizing.flex(1), Sizing.flex(2)), 12),
+        'zero available'       => ((Sizing.fixed(3), Sizing.percent(50), Sizing.flex(1)), 0),
+    ;
+    plan @scenarios.elems;
+    for @scenarios -> (:key($name), :value((@sizings, $total))) {
+        my @kids = @sizings.map({ StubKid.new(sizing => $_) });
+        is-deeply allocate-along-axis(@kids, $total, :gap(0)),
+                  allocate-along-axis(@kids, $total),
+                  "$name: :gap(0) allocates identically";
+    }
 };

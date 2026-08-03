@@ -45,6 +45,25 @@ Up / Down / PageUp / PageDown / Home / End move the row cursor; the
 cursor is always fully visible (the body auto-scrolls). Enter fires
 C<on-activate>. Mouse-wheel scrolls without changing the cursor.
 
+=head2 Sizing
+
+The header always takes the first row, so a table shows
+C<body-height> data rows at a time — its plane height less one. To
+show a fixed set without any scrolling, size it to the rows plus that
+header:
+
+=begin code :lang<raku>
+
+my @rows = load-rows();
+my $table = Selkie::Widget::Table.new(sizing => Sizing.fixed(@rows + 1));
+$table.set-rows(@rows);
+
+=end code
+
+Beyond that height the body scrolls and (unless you pass
+C<:!show-scrollbar>) a one-column scrollbar appears on the right,
+taken out of the width the columns are allocated from.
+
 =head2 Sorting
 
 Set C<:sortable> on a column to enable sorting. Call C<sort-by($name)>
@@ -251,7 +270,12 @@ method !col-index-at-x(Int $col, @widths --> Int) {
 #| The list of registered columns in order. Read-only.
 method columns(--> List) { @!columns.List }
 
-#| The underlying row data. Read-only.
+#|( The underlying row data. Read-only.
+
+    Note for anyone editing this class: this accessor shadows
+    C<Selkie::Widget.rows>, which is the widget's plane B<height>. Any
+    code in here that wants the height must say
+    C<self.Selkie::Widget::rows> — C<self.rows> is this list. )
 method rows(--> List) { @!rows.List }
 
 #| Current cursor position within the (possibly sorted) view. C<0>-based.
@@ -410,7 +434,7 @@ method select-index(UInt $idx) {
 }
 
 method !ensure-visible() {
-    my UInt $body-h = self!body-rows;
+    my UInt $body-h = self.body-height;
     return unless $body-h > 0;
     if $!cursor < $!scroll-offset {
         $!scroll-offset = $!cursor;
@@ -419,13 +443,31 @@ method !ensure-visible() {
     }
 }
 
-method !body-rows(--> UInt) {
-    # Reserve one row for the header
-    (self.rows - 1) max 0;
+#|( How many data rows fit below the header right now — the plane's
+    height less the one row the header takes, and C<0> before the
+    table has a plane. Rows beyond it are reached by scrolling.
+
+        $table.body-height;   # 9 in a 10-row plane
+
+    Public because it is the number a caller needs to decide how tall
+    to make a table ("show all twelve without scrolling" is
+    C<Sizing.fixed(@rows + 1)>), and because it makes the geometry
+    testable without standing up notcurses.
+
+    Note the C<self.Selkie::Widget::rows> below, and not C<self.rows>:
+    this class's own C<rows> accessor is the row I<data> and shadows
+    the role's plane-height accessor. Reading it here made the body
+    exactly one row shorter than the data no matter how tall the plane
+    was — the last row was unreachable, the "does it overflow?" test
+    was C<elems > elems - 1> (always true, so the scrollbar was always
+    drawn and always stole a column from the last flex column), and
+    PageUp/PageDown jumped by the row count rather than a screenful. )
+method body-height(--> UInt) {
+    (self.Selkie::Widget::rows - 1) max 0;
 }
 
 method !max-offset(--> UInt) {
-    my UInt $body-h = self!body-rows;
+    my UInt $body-h = self.body-height;
     @!view-rows.elems > $body-h ?? @!view-rows.elems - $body-h !! 0;
 }
 
@@ -434,7 +476,7 @@ method !max-offset(--> UInt) {
 # Three-pass fixed / percent / flex allocation, matching HBox.
 method !column-widths(--> Array) {
     my UInt $available = self.cols;
-    $available -= 1 if $!show-scrollbar && @!view-rows.elems > self!body-rows;
+    $available -= 1 if $!show-scrollbar && @!view-rows.elems > self.body-height;
     my UInt $total-width = $available;
 
     my @allocs = @!columns.map({ 0 });
@@ -496,7 +538,7 @@ method render() {
     self!render-header(@widths);
 
     # Body rows
-    my UInt $body-h = self!body-rows;
+    my UInt $body-h = self.body-height;
     my UInt $visible = $body-h min @!view-rows.elems;
     my Bool $need-scrollbar = $!show-scrollbar && @!view-rows.elems > $body-h;
 
@@ -594,7 +636,7 @@ method !render-row(UInt $screen-row, %row, @widths, Bool :$is-cursor) {
 }
 
 method !render-scrollbar() {
-    my UInt $body-h = self!body-rows;
+    my UInt $body-h = self.body-height;
     my UInt $sx = self.cols - 1;
     my $max = self!max-offset;
     return unless $max > 0;
@@ -633,12 +675,12 @@ method handle-event(Selkie::Event $ev --> Bool) {
         when NCKEY_UP    { self.select-index($!cursor - 1) if $!cursor > 0; return True }
         when NCKEY_DOWN  { self.select-index($!cursor + 1) if $!cursor + 1 < @!view-rows.elems; return True }
         when NCKEY_PGUP {
-            my $jump = self!body-rows max 1;
+            my $jump = self.body-height max 1;
             self.select-index($!cursor >= $jump ?? $!cursor - $jump !! 0);
             return True;
         }
         when NCKEY_PGDOWN {
-            my $jump = self!body-rows max 1;
+            my $jump = self.body-height max 1;
             self.select-index(($!cursor + $jump) min (@!view-rows.elems - 1));
             return True;
         }

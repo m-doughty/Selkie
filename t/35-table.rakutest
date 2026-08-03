@@ -9,7 +9,7 @@ use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 15;
+plan 16;
 
 subtest "construction defaults" => {
     plan 3;
@@ -202,4 +202,35 @@ subtest "per-row style resolution" => {
     # Nil result: back to theme defaults.
     is $t.effective-row-style({state => 'fine'}).fg, $theme.text.fg,
         "Nil result falls back to theme default";
+};
+
+subtest "body-height is the plane's, not the row count's" => {
+    plan 5;
+    # Regression: `rows` is overloaded in this class — Table.rows is
+    # the row DATA, Selkie::Widget.rows is the plane height — and the
+    # body-height calculation used to read the wrong one. The symptom
+    # was silent and permanent: a table always rendered one fewer row
+    # than it held, no matter how tall its plane, so the last row was
+    # unreachable; the overflow test degenerated to `elems > elems - 1`
+    # so the scrollbar was always drawn and always stole a column from
+    # the last flex column; and PageUp/PageDown jumped by the row count
+    # instead of a screenful.
+    my $t = Selkie::Widget::Table.new;
+    $t.add-column(name => 'id', label => 'ID');
+    $t.set-rows([{id => 1}, {id => 2}, {id => 3}]);
+
+    is $t.rows.elems, 3, "three rows of data";
+    is $t.body-height, 0,
+        "no plane yet, so no body height — NOT rows - 1";
+
+    # With a plane, body-height tracks the plane. `resize` is the
+    # plane-free half of the geometry path (no notcurses needed).
+    $t.resize(10, 40);
+    is $t.body-height, 9, "10-row plane leaves 9 rows under the header";
+
+    $t.resize(1, 40);
+    is $t.body-height, 0, "a 1-row plane is all header, no body";
+
+    $t.resize(0, 40);
+    is $t.body-height, 0, "a 0-row plane clamps at 0 rather than underflowing";
 };

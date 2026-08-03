@@ -185,14 +185,24 @@ method !unsubscribe-tree(Selkie::Widget $widget) {
 #|( Render each child, cascading dirty to the whole subtree if the
     container itself is dirty. This is the rendering helper you almost
     always want in a custom container's C<render> method — it handles
-    the "parent dirty ⇒ children also need redrawing" rule correctly.
+    the "parent dirty ⇒ children also need redrawing" rule correctly,
+    and greys out any child that is C<disabled>.
+
+    The greyscale post-pass runs only for children that actually
+    rendered this frame, which is both cheaper and correct: greying is a
+    destructive in-place conversion, so a child that didn't re-render is
+    still carrying the grey cells from the frame it did. A child of a
+    disabled subtree that dirties itself re-dirties its ancestors on the
+    way up, so it is always re-greyed by the same pass that redrew it.
 
     Private so composed classes can call it as C<self!render-children>. )
 method !render-children() {
     my $cascade = self.is-dirty;
     for @!children -> $child {
         $child.mark-dirty if $cascade && !$child.is-dirty;
-        $child.render if $child.is-dirty;
+        next unless $child.is-dirty;
+        $child.render;
+        $child.apply-disabled-effect if $child.disabled;
     }
 }
 
@@ -212,10 +222,16 @@ method park() {
 #|( Depth-first sequence of focusable descendants. Used by C<Selkie::App>
     to build the Tab/Shift-Tab cycle. Walks children recursively,
     yielding any whose C<focusable> is True. Override if your container
-    needs a non-standard traversal order. )
+    needs a non-standard traversal order.
+
+    A C<disabled> child is skipped B<along with its whole subtree> — not
+    just the child itself. Disabling a form section has to take its
+    fields out of the cycle too, or Tab would land inside a greyed-out
+    panel. )
 method focusable-descendants(--> Seq) {
     gather {
         for @!children -> $child {
+            next if $child.disabled;
             take $child if $child.focusable;
             if $child ~~ Selkie::Container {
                 .take for $child.focusable-descendants;

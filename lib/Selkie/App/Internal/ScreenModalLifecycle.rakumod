@@ -108,12 +108,33 @@ method !show-modal(Selkie::Widget::Modal $modal --> Nil) {
     $modal.init-plane(self.stdplane, y => 0, x => 0, rows => $rows, cols => $cols);
     $modal.mark-dirty;
 
+    self!maybe-fade-backdrop($modal);
+
     # Non-modal Images are now occluded; dirty them so their render path
     # destroys or re-emits sprixels against the new active-modal state.
     self!mark-all-images-dirty;
 
     my @fd = $modal.focusable-descendants.List;
     self.focus(@fd[0]) if @fd;
+}
+
+# Opt-in scrim fade, split out of `!show-modal` so the decision can be
+# driven (and the flag-off case proved) without a terminal.
+#
+# `fade-backdrop-in` is itself a no-op on any backdrop mode but
+# BackdropScrim and on a theme with no `modal-scrim` slot, so the flag
+# is the only guard needed here. With the flag off — the default, and
+# what every consumer that hasn't opted in sees — `!tween-group` is
+# never touched, so the app allocates no group and registers no
+# per-frame ticker.
+#
+# The modal owns the tween it hands back: `close-modal` destroys the
+# modal, and `Modal.destroy` cancels the fade, which is what makes
+# closing mid-fade safe rather than a callback pointed at a freed
+# plane. Nothing to unwind here.
+method !maybe-fade-backdrop(Selkie::Widget::Modal:D $modal --> Mu) {
+    return Nil unless self.animate-backdrop;
+    $modal.fade-backdrop-in(self!tween-group);
 }
 
 method !close-modal(--> Nil) {

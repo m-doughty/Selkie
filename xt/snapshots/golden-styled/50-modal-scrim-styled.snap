@@ -1,0 +1,26 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+alphaalphaalphaalpha
+betabetabetabeta
+gammaga╭──── Hi ─────╮
+deltade│solid        │
+epsilon│             │psilon
+zetazet╰─────────────╯
+etaetaetaeta
+thetathetathetatheta
+--- styles ---
+AAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAACCCCCDDDDCCCCCC
+AAAAAAACEEEEEEEEEEEEEC
+AAAAAAACEEEEEEEEEEEEECAAAAAA
+AAAAAAACCCCCCCCCCCCCCC
+AAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAA
+--- legend ---
+.: (default)
+A: fg=#707070 bg=#101020
+B: fg=#606060 bg=#0D0D17
+C: fg=#4A4A6A bg=#1A1A2E
+D: fg=#7AA2F7 bg=#1A1A2E styles=BOLD
+E: fg=#C0C0C0 bg=#1A1A2E

@@ -31,11 +31,11 @@ The framework itself is organised into several subnamespaces:
 
   * **Core** — [Selkie::App](Selkie--App.md), [Selkie::Widget](Selkie--Widget.md), [Selkie::Container](Selkie--Container.md), [Selkie::Store](Selkie--Store.md), [Selkie::ScreenManager](Selkie--ScreenManager.md)
 
-  * **Support types** — [Selkie::Sizing](Selkie--Sizing.md), [Selkie::Style](Selkie--Style.md), [Selkie::Theme](Selkie--Theme.md), [Selkie::Event](Selkie--Event.md)
+  * **Support types** — [Selkie::Sizing](Selkie--Sizing.md), [Selkie::Style](Selkie--Style.md), [Selkie::Alpha](Selkie--Alpha.md), [Selkie::Gradient](Selkie--Gradient.md), [Selkie::Tween](Selkie--Tween.md), [Selkie::Theme](Selkie--Theme.md), [Selkie::Event](Selkie--Event.md), [Selkie::BorderStyle](Selkie--BorderStyle.md), [Selkie::Align](Selkie--Align.md)
 
   * **Layouts** — [Selkie::Layout::VBox](Selkie--Layout--VBox.md), [Selkie::Layout::HBox](Selkie--Layout--HBox.md), [Selkie::Layout::Split](Selkie--Layout--Split.md)
 
-  * **Display widgets** — [Selkie::Widget::Text](Selkie--Widget--Text.md), [Selkie::Widget::RichText](Selkie--Widget--RichText.md), [Selkie::Widget::TextStream](Selkie--Widget--TextStream.md), [Selkie::Widget::Image](Selkie--Widget--Image.md), [Selkie::Widget::ProgressBar](Selkie--Widget--ProgressBar.md), [Selkie::Widget::Spinner](Selkie--Widget--Spinner.md), [Selkie::Widget::PasswordStrength](Selkie--Widget--PasswordStrength.md)
+  * **Display widgets** — [Selkie::Widget::Text](Selkie--Widget--Text.md), [Selkie::Widget::RichText](Selkie--Widget--RichText.md), [Selkie::Widget::TextStream](Selkie--Widget--TextStream.md), [Selkie::Widget::Image](Selkie--Widget--Image.md), [Selkie::Widget::ProgressBar](Selkie--Widget--ProgressBar.md), [Selkie::Widget::Spinner](Selkie--Widget--Spinner.md), [Selkie::Widget::PasswordStrength](Selkie--Widget--PasswordStrength.md), [Selkie::Widget::GradientFill](Selkie--Widget--GradientFill.md)
 
   * **Input widgets** — [Selkie::Widget::TextInput](Selkie--Widget--TextInput.md), [Selkie::Widget::MultiLineInput](Selkie--Widget--MultiLineInput.md), [Selkie::Widget::Button](Selkie--Widget--Button.md), [Selkie::Widget::Checkbox](Selkie--Widget--Checkbox.md), [Selkie::Widget::RadioGroup](Selkie--Widget--RadioGroup.md), [Selkie::Widget::Select](Selkie--Widget--Select.md)
 

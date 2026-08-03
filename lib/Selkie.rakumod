@@ -34,9 +34,9 @@ explicit about what's in scope.
 The framework itself is organised into several subnamespaces:
 
 =item B<Core> — L<Selkie::App>, L<Selkie::Widget>, L<Selkie::Container>, L<Selkie::Store>, L<Selkie::ScreenManager>
-=item B<Support types> — L<Selkie::Sizing>, L<Selkie::Style>, L<Selkie::Theme>, L<Selkie::Event>
+=item B<Support types> — L<Selkie::Sizing>, L<Selkie::Style>, L<Selkie::Alpha>, L<Selkie::Gradient>, L<Selkie::Tween>, L<Selkie::Theme>, L<Selkie::Event>, L<Selkie::BorderStyle>, L<Selkie::Align>
 =item B<Layouts> — L<Selkie::Layout::VBox>, L<Selkie::Layout::HBox>, L<Selkie::Layout::Split>
-=item B<Display widgets> — L<Selkie::Widget::Text>, L<Selkie::Widget::RichText>, L<Selkie::Widget::TextStream>, L<Selkie::Widget::Image>, L<Selkie::Widget::ProgressBar>, L<Selkie::Widget::Spinner>, L<Selkie::Widget::PasswordStrength>
+=item B<Display widgets> — L<Selkie::Widget::Text>, L<Selkie::Widget::RichText>, L<Selkie::Widget::TextStream>, L<Selkie::Widget::Image>, L<Selkie::Widget::ProgressBar>, L<Selkie::Widget::Spinner>, L<Selkie::Widget::PasswordStrength>, L<Selkie::Widget::GradientFill>
 =item B<Input widgets> — L<Selkie::Widget::TextInput>, L<Selkie::Widget::MultiLineInput>, L<Selkie::Widget::Button>, L<Selkie::Widget::Checkbox>, L<Selkie::Widget::RadioGroup>, L<Selkie::Widget::Select>
 =item B<List / table widgets> — L<Selkie::Widget::ListView>, L<Selkie::Widget::CardList>, L<Selkie::Widget::ScrollView>, L<Selkie::Widget::Table>
 =item B<Chrome widgets> — L<Selkie::Widget::Border>, L<Selkie::Widget::Modal>, L<Selkie::Widget::ConfirmModal>, L<Selkie::Widget::FileBrowser>, L<Selkie::Widget::Toast>, L<Selkie::Widget::HelpOverlay>
@@ -170,6 +170,11 @@ use Selkie::Event;
 use Selkie::Style;
 use Selkie::Theme;
 use Selkie::Sizing;
+use Selkie::Align;
+use Selkie::Alpha;
+use Selkie::BorderStyle;
+use Selkie::Gradient;
+use Selkie::Tween;
 use Selkie::Layout::VBox;
 use Selkie::Layout::HBox;
 use Selkie::Layout::Split;
@@ -202,3 +207,4 @@ use Selkie::Widget::Toast;
 use Selkie::Widget::FileBrowser;
 use Selkie::Widget::HelpOverlay;
 use Selkie::Widget::PasswordStrength;
+use Selkie::Widget::GradientFill;

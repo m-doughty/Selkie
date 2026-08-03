@@ -208,6 +208,63 @@ $app.on-frame: {
 
 =end code
 
+=head2 Tweened animation
+
+C<on-frame> is the raw seam; for anything that should take a fixed
+amount of B<time>, use C<tweens> instead. The app owns one
+L<Selkie::Tween> group, ticks it once per frame, and — crucially —
+holds the render loop at the hot rate while anything in it is running,
+so a 150 ms flash isn't sampled twice because the user had been idle
+for a minute:
+
+=begin code :lang<raku>
+
+use Selkie::Tween;
+
+$app.tweens.add: Tween.new(
+    duration    => 0.15,
+    easing      => EaseOutQuad,
+    on-update   => -> Num $t {
+        $row.set-style(lerp-style($flash-style, $normal-style, $t));
+        $row.mark-dirty;              # nothing renders without this
+    },
+    on-complete => { $row.set-style($normal-style) },
+);
+
+=end code
+
+When the last tween finishes the app drops back onto the idle ladder
+by itself. For animation that isn't an interpolation, C<begin-animation>
+/ C<end-animation> pin the loop directly (refcounted, clamped at zero).
+
+=head2 Built-in motion (opt-in)
+
+Two of the framework's own overlays can animate themselves. Both are
+B<off by default> — an app that doesn't ask for motion renders exactly
+what it always did, down to the byte — and both are one constructor
+flag:
+
+=begin code :lang<raku>
+
+my $app = Selkie::App.new(
+    theme            => $theme,
+    animate-backdrop => True,    # scrimmed modals fade their dim in
+    animate-toast    => True,    # toasts resolve in and dissolve out
+);
+
+# Or later, e.g. from a settings screen:
+$app.set-animate-backdrop(False);
+
+=end code
+
+=item B<C<animate-backdrop>> — C<show-modal> ramps the scrim colour of a C«backdrop => BackdropScrim» modal from the screen background to the theme's C<modal-scrim> over ~120 ms. Modals on any other backdrop mode are untouched. There is deliberately B<no out-fade>: C<close-modal> tears the modal's planes down synchronously, and an animation outliving its plane is a crash waiting for a slow frame. See L<Selkie::Widget::Modal>'s C<fade-backdrop-in>.
+=item B<C<animate-toast>> — the toast bar fades up out of the screen background over ~100 ms and dissolves back over the last ~200 ms of its lifetime. See L<Selkie::Widget::Toast>.
+
+Both ride the same C<tweens> group, so they pin the render loop to the
+hot budget only while they are actually running, and neither is ambient.
+Fades interpolate B<colour>, never alpha — notcurses alpha is a two-bit
+enum (L<Selkie::Alpha>).
+
 =head2 Screen-scoped keybinds
 
 Scope a keybind to one screen by passing C<:screen>. It fires only when
@@ -249,6 +306,7 @@ $app.on-resize: -> UInt $rows, UInt $cols {
 
 =end pod
 
+use Selkie::App::Internal::Animation;
 use Selkie::App::Internal::ErrorLog;
 use Selkie::App::Internal::Dispatch;
 use Selkie::App::Internal::HitTest;
@@ -261,6 +319,7 @@ use Selkie::App::Internal::Terminal;
 use Selkie::App::Internal::TerminalSequences;
 
 unit class Selkie::App
+    does Selkie::App::Internal::Animation
     does Selkie::App::Internal::Dispatch
     does Selkie::App::Internal::ErrorLog
     does Selkie::App::Internal::FocusTree
@@ -286,6 +345,7 @@ use Selkie::Layout::VBox;
 use Selkie::ScreenManager;
 use Selkie::Widget::Modal;
 use Selkie::Store;
+use Selkie::Tween;
 
 has NotcursesHandle $!nc;
 has NcplaneHandle $!stdplane;
@@ -392,6 +452,35 @@ has Num $.sprixel-refresh-idle-interval;
     Leave as C<Str> (the type object) to disable the redirect — then
     stderr goes where it would normally. )
 has Str $.error-log;
+
+#|( Fade a C<BackdropScrim> modal's scrim in when C<show-modal> puts it
+    up, instead of stamping it on at full strength.
+
+    B<False by default>, and that default is load-bearing: an app that
+    doesn't opt in registers no tween, allocates no tween group, and
+    composites the identical cells it always did. Nothing else about the
+    modal changes — the fade only touches the scrim colour, and only in
+    C<BackdropScrim> mode.
+
+    There is no matching fade-out. C<close-modal> destroys the modal
+    synchronously, so an out-fade would have to paint into a widget that
+    has already given up its planes. See L<Selkie::Widget::Modal>'s
+    "Fading the scrim in".
+
+    Runtime-settable via C<set-animate-backdrop>. )
+has Bool $.animate-backdrop = False;
+
+#|( Fade the toast bar in on show and out as its duration runs down,
+    instead of having it appear and vanish.
+
+    B<False by default>, on the same reasoning as C<animate-backdrop>: a
+    consumer that never asks for motion pays nothing and sees nothing
+    change. Timings live on L<Selkie::Widget::Toast>
+    (C<fade-in-seconds>, C<fade-out-seconds>).
+
+    Runtime-settable via C<set-animate-toast>. Takes effect from the
+    next C<toast> call. )
+has Bool $.animate-toast = False;
 
 #| The screen manager. Useful for C<.active-screen> and C<.screen-names>
 #| — you don't typically need to manipulate it directly, since the
@@ -869,6 +958,84 @@ method on-resize(&callback) {
     self!register-resize-callback(&callback);
 }
 
+# --- Animation ---
+
+#|( The app's L<Selkie::Tween> group. Add a tween to it and the app
+    takes care of the rest: ticking it once per frame, holding the
+    render loop at the hot budget for as long as it runs, and dropping
+    it when it finishes.
+
+    =begin code :lang<raku>
+
+    $app.tweens.add: Tween.new(
+        duration  => 0.15,
+        easing    => EaseOutQuad,
+        on-update => -> Num $t { $row.set-style(lerp-style($hit, $calm, $t)); $row.mark-dirty },
+    );
+
+    =end code
+
+    Created on first call, along with the single C<'selkie-tweens'>
+    frame callback that drives it — an app that never animates never
+    allocates either. Read L<Selkie::Tween>'s Pod before using this:
+    every C<on-update> must mark something dirty, and tweens must be
+    bounded rather than ambient, or the idle ladder never engages
+    again. )
+method tweens(--> TweenGroup) {
+    self!tween-group;
+}
+
+#|( Increment the animation refcount, pinning the render loop to the
+    hot frame budget (C<hot-hz>) regardless of how long the user has
+    been idle. Returns the new count.
+
+    C<tweens> manages this for you; call it directly only for
+    animation that isn't an interpolation — a spinner running
+    alongside a background job, say — and always pair it with
+    C<end-animation> on a path that cannot be skipped:
+
+    =begin code :lang<raku>
+
+    $app.begin-animation;
+    LEAVE $app.end-animation;
+
+    =end code
+
+    An unbalanced C<begin-animation> holds the app at 60 Hz for the
+    rest of the session. )
+method begin-animation(--> Int) {
+    self!begin-animation;
+}
+
+#|( Decrement the animation refcount, releasing the render loop back
+    to the idle ladder when it reaches zero. Returns the new count.
+    Clamped at zero: an extra C<end-animation> is harmless. )
+method end-animation(--> Int) {
+    self!end-animation;
+}
+
+#| True while the animation refcount is above zero. The render loop
+#| checks this once per frame and skips the idle ladder when it's set.
+method animating(--> Bool) {
+    self!animating;
+}
+
+#|( Turn the scrimmed-modal backdrop fade on or off at runtime — a
+    "reduce motion" preference, say. Applies to the next C<show-modal>;
+    a fade already running is left to finish. )
+method set-animate-backdrop(Bool:D $on --> Nil) {
+    $!animate-backdrop = $on;
+    Nil;
+}
+
+#|( Turn the toast fade on or off at runtime. Either way it reaches the
+    toast widget on the next C<toast> call, which is where the flag is
+    read. )
+method set-animate-toast(Bool:D $on --> Nil) {
+    $!animate-toast = $on;
+    Nil;
+}
+
 # --- Focus management ---
 
 #|( Move focus to a specific widget. The previously-focused widget's
@@ -881,9 +1048,35 @@ method on-resize(&callback) {
     focusable on the active surface" — Selkie maintains the invariant
     that C<$!focused> is attached whenever focusable widgets exist.
     The only legitimate "focus: nothing" state is a surface with zero
-    focusables, in which case C<$!focused> stays undefined. )
+    focusables, in which case C<$!focused> stays undefined.
+
+    A C<disabled> widget is refused outright: the call is a no-op and
+    focus stays where it was. That mirrors the Tab cycle and
+    click-to-focus, both of which skip disabled subtrees, and it means
+    code that focuses a field after a store update doesn't have to
+    re-check whether the field happens to be disabled right now. )
 method focus(Selkie::Widget $w) {
+    # An undefined $w is the documented "focus the first focusable"
+    # request rather than a target, so it bypasses the gate and falls
+    # through to !focus-widget's own handling.
+    return if $w.defined && !self.focus-eligible($w);
     self!focus-widget($w);
+}
+
+#|( True iff C<$w> is a widget C<focus> will actually move focus to:
+    defined, and not C<disabled>.
+
+    Deliberately does B<not> consult C<focusable>. C<focus> has always
+    accepted a non-focusable widget when an app asks for it explicitly
+    — C<focusable> gates the Tab cycle, not direct focus — and narrowing
+    that here would break apps that focus a custom surface by hand.
+
+    Public (rather than private with a leading bang) for the same reason
+    C<widget-attached> is: C<Selkie::App.focus-eligible(...)> works
+    against the type object, so the rule is testable without
+    constructing an App (which would require C<notcurses_init>). )
+method focus-eligible(Selkie::Widget $w --> Bool) {
+    $w.defined && !$w.disabled;
 }
 
 #|( True iff walking up C<$w>'s parent chain reaches C<$root>. Used
@@ -946,15 +1139,22 @@ method quit() {
     long-running worker. Whichever source wants the faster rate wins,
     and the result is clamped to never exceed the configured hot rate.
 
+    C<:animating> short-circuits all of that and returns the hot budget
+    — a running animation has to be sampled at full rate whether or not
+    anything else has happened lately, and unlike poking the
+    user-activity clock this leaves no 30-second hot tail behind once
+    the animation ends. See C<animating> and L<Selkie::Tween>.
+
     A package sub (not a closure in C<run>) so the tier math is unit
     testable without standing up notcurses. )
 our sub pick-frame-budget(
     Num:D $hot-budget,
     Num:D $user-idle-for,
     Num:D $store-idle-for,
+    Bool:D :$animating = False,
     --> Num:D
 ) {
-    pick-app-frame-budget($hot-budget, $user-idle-for, $store-idle-for);
+    pick-app-frame-budget($hot-budget, $user-idle-for, $store-idle-for, :$animating);
 }
 
 #|( Start the event loop. Blocks until C<quit> is called or an unhandled
@@ -1047,8 +1247,12 @@ method shutdown() {
     self!shutdown-screen-modal-lifecycle;
     # Restore before and after notcurses_stop. The first restore protects
     # users if notcurses_stop itself aborts; the second restore wins if
-    # notcurses restores a stale termios snapshot.
-    self!restore-tty-state;
+    # notcurses restores a stale termios snapshot. Both restores go
+    # through !try-log like every other step: a bare throw here once
+    # skipped notcurses_stop and the whole backstop chain below (the
+    # spawn-based stty restore failing async when the process cwd had
+    # been renamed away — see Internal::Terminal for the full story).
+    self!try-log('restore-tty-pre-stop', { self!restore-tty-state });
     # notcurses_stop is the most likely thrower in practice: if the
     # bundled Notcurses-Native library was reinstalled to a new
     # binaries-notcurses-3.0.17-r{N} path mid-session, NativeCall's
@@ -1056,7 +1260,7 @@ method shutdown() {
     # entire backstop below.
     self!try-log('notcurses-stop', { notcurses_stop($!nc) if $!nc });
     $!nc = NotcursesHandle;
-    self!restore-tty-state;
+    self!try-log('restore-tty-post-stop', { self!restore-tty-state });
     # Escape-sequence backstop on top of notcurses_stop. Catches
     # terminal-mode leaks where notcurses_stop's per-protocol disable
     # didn't take — notably the Kitty keyboard protocol push on

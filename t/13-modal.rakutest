@@ -18,15 +18,21 @@ class TestContainer does Selkie::Container {
     }
 }
 
-plan 14;
+plan 16;
 
 subtest "construction defaults" => {
-    plan 4;
+    plan 8;
     my $m = Selkie::Widget::Modal.new;
     is $m.width-ratio, 0.8, "default width ratio";
     is $m.height-ratio, 0.6, "default height ratio";
     ok $m.dim-background, "dim background by default";
     nok $m.content.defined, "no content initially";
+    # Everything S4 added defaults to "exactly what Modal already did":
+    # an opaque backdrop, no frame, and the framework's own base cell.
+    is $m.backdrop, BackdropOpaque, "opaque backdrop by default";
+    nok $m.framed, "unframed by default";
+    nok $m.frame.defined, "no frame widget built";
+    is $m.base-egc, ' ', "the plane base still covers the screen";
 };
 
 subtest "custom ratios" => {
@@ -146,7 +152,30 @@ subtest "unmatched key with no keybinds" => {
 };
 
 subtest "dim-background can be disabled" => {
-    plan 1;
+    plan 2;
     my $m = Selkie::Widget::Modal.new(dim-background => False);
     nok $m.dim-background, "dim background disabled";
+    is $m.backdrop, BackdropNone, "…which is BackdropNone";
+};
+
+subtest "an unframed modal's geometry is the dialog rectangle" => {
+    plan 3;
+    # The pre-S4 render math, pinned: floor(ratio x terminal), floored
+    # at 3x10, centred. content-extent and modal-rect must agree with it
+    # so nothing that sized itself against a frameless modal moves.
+    my $m = Selkie::Widget::Modal.new;
+    is $m.modal-rect(24, 80).List, (5, 8, 14, 64), "default 0.8 x 0.6 ratios";
+    is $m.content-extent(24, 80).List, (14, 64), "content gets all of it";
+    # Terminal smaller than the 3x10 floor: the dialog is clamped, and
+    # the origin clamps at 0 rather than going negative.
+    is $m.modal-rect(2, 4).List, (0, 0, 3, 10), "sub-minimum terminal clamps";
+};
+
+subtest "set-content on an unframed modal parents to the modal" => {
+    plan 2;
+    my $m = Selkie::Widget::Modal.new;
+    my $w = TestWidget.new;
+    $m.set-content($w);
+    ok $w.parent === $m, "content's parent is the modal itself";
+    is $m.children.elems, 0, "and nothing was added to the child list";
 };

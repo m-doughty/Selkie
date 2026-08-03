@@ -118,6 +118,12 @@ These slots are used by controls and framework overlays. They default from the r
 
   * `modal-backdrop` — dim plane behind modals
 
+  * `modal-frame`, `modal-title`, `modal-key` — a framed `Selkie::Widget::Modal`'s frame glyphs, top title, and bottom key-hint strip (default: `border`, `overlay-title`, `overlay-key`)
+
+  * `modal-scrim` — the colour a `BackdropScrim` modal tints the screen with (default: black at `AlphaBlend` on both channels)
+
+  * `tab-focus-accent` — accent merged onto a `FocusColor` `Selkie::Widget::TabBar`'s active tab while the bar is focused (default: `border-focused`)
+
   * `toast` — default transient toast style
 
   * `password-empty`, `password-weak`, `password-fair`, `password-good`, `password-strong`, `password-very-strong` — password-strength meter bands
@@ -217,6 +223,10 @@ Active tab in `Selkie::Widget::TabBar`. Distinct background so the selected tab 
 
 Inactive tabs in `Selkie::Widget::TabBar`.
 
+### has Selkie::Style $.tab-focus-accent
+
+Accent merged onto the active tab of a `Selkie::Widget::TabBar` running in `FocusColor` mode while the bar holds focus — the colour that mode spends instead of the `▶ ` prefix's two columns. Defaults to `border-focused`, so a bar opted into `FocusColor` picks up the same accent the rest of the chrome uses for focus without the theme having to say anything.
+
 ### has Selkie::Style $.control-focused
 
 Focused button / checkbox style. Defaults to `tab-active` so existing themes inherit an obvious active-control treatment.
@@ -248,6 +258,22 @@ Key label / command grouping style inside overlays.
 ### has Selkie::Style $.modal-backdrop
 
 Full-screen dim plane behind modal content.
+
+### has Selkie::Style $.modal-frame
+
+Frame glyphs of a framed `Selkie::Widget::Modal`. Defaults to `border`, so a framed modal looks like any other panel until a theme gives modal chrome a colour of its own.
+
+### has Selkie::Style $.modal-title
+
+Top title of a framed `Selkie::Widget::Modal`. Defaults to `overlay-title`.
+
+### has Selkie::Style $.modal-key
+
+Bottom title of a framed `Selkie::Widget::Modal` — the key-hint strip. Defaults to `overlay-key`.
+
+### has Selkie::Style $.modal-scrim
+
+Colour a `BackdropScrim` modal tints the screen behind it with. Both channels default to `AlphaBlend`, which mixes this colour 50/50 with whatever the compositor has accumulated underneath — see [Selkie::Alpha](Selkie--Alpha.md). **There is no fractional alpha**: a deeper dim is a darker `fg`/`bg` here, never "more alpha". Black at blend is as dark as one scrim layer gets.
 
 ### has Selkie::Style $.toast
 

@@ -52,7 +52,7 @@ C<ListView>, and so on).
 
 =item A notcurses plane to render into, created and destroyed for you
 =item Theme inheritance from the widget tree
-=item Themed plane-base painting so erase / unwritten cells show the theme background rather than the terminal default — applied on C<init-plane>, C<set-store>, and C<set-theme>
+=item Themed plane-base painting so erase / unwritten cells show the theme background rather than the terminal default — applied on C<init-plane>, C<set-store>, and C<set-theme>, and overridable per widget via C<base-style> / C<base-egc>
 =item Keybind registration and event bubbling
 =item Dirty tracking so your C<render> method only runs when needed
 =item Per-widget subscription to the reactive store
@@ -68,6 +68,34 @@ At minimum, a C<render> method. That's it.
 =item C<on-store-attached> — to wire up subscriptions when the store appears
 =item C<destroy> — to clean up anything beyond the plane (e.g. extra
 notcurses handles, file descriptors, subscriptions)
+
+=head2 How a parent sizes you
+
+C<sizing> is the size you ask for along the axis your container stacks
+on — rows in a C<VBox>, columns in an C<HBox>. Two optional attributes
+cover the other axis:
+
+=item C<cross-sizing> — a second L<Selkie::Sizing>, resolved against the
+container's cross extent. Undefined (the default) means "as wide as the
+VBox" / "as tall as the HBox", which is what every layout did before
+cross-axis alignment existed.
+=item C<align-self> — a L<Selkie::Align> C<CrossAlign> saying where the
+resolved extent sits. Undefined inherits the container's C<align-items>.
+
+=begin code :lang<raku>
+
+# A 40-column card, centred, in a full-width column.
+$column.add: My::Card.new(
+    sizing       => Sizing.fixed(6),
+    cross-sizing => Sizing.fixed(40),
+    align-self   => CrossCenter,
+);
+
+=end code
+
+Both are inert for a widget whose container isn't a box layout, and
+both have runtime setters (C<update-cross-sizing>, C<set-align-self>)
+that mark the parent dirty so the next frame re-lays out.
 
 =head1 LIFECYCLE
 
@@ -104,12 +132,79 @@ The public API is organised into three buckets.
 =item C<handle-event($ev --> Bool)> — return True if you consumed the event
 =item C<destroy> — call C<self.destroy-plane> and clean up any extras
 =item C<on-store-attached($store)> — implement this (no inherited default) to register subscriptions
+=item C<base-style> — the style stamped into the plane's base cell (default: the theme's C<base> slot)
+=item C<base-egc> — the glyph stamped into the plane's base cell (default: C<' '>; C<''> lets lower planes show through)
+=item C<apply-disabled-effect> — how this widget greys out when disabled (default: grey the framebuffer and the base cell, then recurse into the subtree)
 
 =head2 Do not override
 
 =item C<init-plane>, C<adopt-plane> — called by layout containers
 =item C<mark-dirty>, C<clear-dirty> — called by the render cycle
 =item C<set-viewport> — called by parent layouts
+
+=head2 Alpha and the plane base
+
+C<apply-style> pushes a style's C<fg-alpha> / C<bg-alpha> (see
+L<Selkie::Alpha>) to the plane, but only when they differ from what it
+last pushed — a per-widget cache keeps the ordinary all-opaque path free
+of any extra native calls. If you change the plane's alpha yourself,
+call C<reset-style-cache> so the framework stops trusting its record.
+
+C<base-style> and C<base-egc> control the base cell, which is a
+different thing from the styles you apply while rendering: the base cell
+is what C<ncplane_erase> fills with and what shows anywhere your
+C<render> never writes. Overriding the pair is how a widget becomes
+see-through — an empty C<base-egc> leaves the cell with no glyph, so
+notcurses's glyph search falls through to the planes beneath it.
+
+=head2 Disabled widgets
+
+C<set-disabled(True)> greys a widget and its whole subtree out and takes
+it off every focus path — Tab / Shift-Tab, click-to-focus, and
+C<Selkie::App.focus> all skip it. C<set-disabled(False)> puts it back.
+
+=begin code :lang<raku>
+
+my $save = Selkie::Widget::Button.new(label => 'Save', sizing => Sizing.fixed(3));
+
+$save.set-disabled(True);     # greyed; Tab now walks straight past it
+$save.disabled;               # True
+$save.focusable;              # still True — see below
+
+$save.set-disabled(False);    # back to full colour, back in the cycle
+
+=end code
+
+C<disabled> is a separate axis from C<focusable> on purpose. C<focusable>
+describes the widget (a Button is focusable, a Text isn't) and is fixed
+for its lifetime; C<disabled> is transient state layered on top. Flipping
+C<focusable> to disable something would lose the original value, and the
+widget could come back wrong.
+
+Greying happens as a post-pass: the framework's render entry points
+(container children, C<Border> / C<Modal> content, the render loop's
+root and top-most modal, and C<Selkie::Test::Snapshot>) call
+C<apply-disabled-effect> on a widget that just rendered and is disabled.
+Nothing per-widget opts in, and an app with nothing disabled pays one
+boolean test per rendered widget.
+
+=head3 What greying does not reach
+
+=item B<Images do not grey.> C<Selkie::Widget::Image> paints through a sprixel — pixel data notcurses composites outside the cell framebuffer — and greying only converts cells. A disabled pane containing an image greys its text and keeps the image in full colour. Fade the image in your own code (or swap in a pre-greyed one) if that matters.
+=item B<Inherited colours grey where they are set, not where they are used.> A cell whose foreground or background is "the default" doesn't hold a colour at all — notcurses resolves it against the planes underneath. Greying leaves those channels alone (see C<greyscale-plane> for why the obvious alternative is worse), so a widget that draws with the C<text> slot — foreground only, background inherited — greys its text and keeps whatever background it was inheriting. Its own base cell greys, so its own footprint dims; a background it was borrowing from an enclosing pane does not, unless you disable that pane too. This is almost always what you want, and it is why disabling a leaf control looks right without disabling its container.
+=item B<Palette-indexed colours don't grey.> An index into the terminal's palette has no RGB to average. Selkie never emits palette colours, so this only comes up if you're calling C<ncplane_set_fg_palindex> yourself.
+=item B<Custom containers that bypass C<!render-children>.> The hook lives in the framework's render helpers. A container that loops over C<self.children> calling C<$child.render> by hand renders disabled children in full colour; use C<self!render-children>, or call C<$child.apply-disabled-effect if $child.disabled> yourself.
+=item B<Direct mouse events.> C<disabled> covers appearance and focus. Keyboard input follows focus, so it never reaches a disabled widget — but a mouse click is delivered to whatever is under the pointer and bubbles up from there, independently of focus. A disabled C<Button> is greyed and unfocusable and will still fire its C<on-click> if clicked. Check C<self.disabled> at the top of C<handle-event> (or of the callback) on any widget where that matters.
+
+=head3 Re-enabling is a repaint
+
+Greying converts cells in place — the original colours are
+gone, not stashed. Coming back therefore means drawing the subtree
+again, which C<set-disabled(False)> arranges for you: it re-stamps every
+base cell in the subtree (C<refresh-plane-base>) and then calls
+C<mark-dirty-tree>. That is a full subtree repaint, so treat
+enable/disable as a user-triggered state change, not something to toggle
+per frame.
 
 =head1 EXAMPLES
 
@@ -286,6 +381,7 @@ method render() {
 
 =item L<Selkie::Container> — for widgets that hold children
 =item L<Selkie::Sizing> — the fixed/percent/flex sizing model
+=item L<Selkie::Align> — C<CrossAlign>, and how C<cross-sizing> pairs with it
 =item L<Selkie::Theme> and L<Selkie::Style> — styling inherited through the tree
 =item L<Selkie::Event> — the keyboard/mouse event abstraction
 =item L<Selkie::Store> — the reactive state store
@@ -301,6 +397,8 @@ use Notcurses::Native::Types;
 use Notcurses::Native::Plane;
 use Notcurses::Native::Channel;
 
+use Selkie::Align;
+use Selkie::Alpha;
 use Selkie::Style;
 use Selkie::Theme;
 use Selkie::Event;
@@ -338,6 +436,29 @@ has UInt $!viewport-cols = 0;
 #| C<Sizing.flex($n = 1)>. Defaults to C<Sizing.flex>.
 has Sizing $.sizing = Sizing.flex;
 
+#|( How big this widget wants to be on its parent's B<cross> axis —
+    columns inside a C<VBox>, rows inside an C<HBox>. Another
+    L<Selkie::Sizing>, resolved against the container's cross extent by
+    C<resolve-cross-extent> in L<Selkie::Layout::Allocate>:
+    C<Sizing.fixed($n)> is an exact cell count, C<Sizing.percent($n)> a
+    share of the container, C<Sizing.flex> the whole of it.
+
+    Undefined — the default — means "fill the cross axis", which is
+    what every Selkie layout has always done. Leave it alone unless you
+    want a child narrower (VBox) or shorter (HBox) than its container,
+    and pair it with C<align-self> or the container's C<align-items> to
+    say where the leftover space goes. )
+has Sizing $.cross-sizing;
+
+#|( Where this widget sits along its parent's cross axis, overriding
+    the container's C<align-items>. Undefined — the default — inherits
+    from the container, so setting C<align-items> on a VBox or HBox
+    really does govern every child that hasn't opted out.
+
+    See L<Selkie::Align> for the C<CrossAlign> values, and
+    C<set-align-self> for the dirty-marking setter. )
+has CrossAlign $.align-self is rw;
+
 #| Whether this widget can receive focus via Tab / Shift-Tab cycling or
 #| direct C<$app.focus($widget)> calls. Leaf input widgets typically
 #| override this to True in their C<new> method:
@@ -347,6 +468,21 @@ has Sizing $.sizing = Sizing.flex;
 #|         callwith(|%args);
 #|     }
 has Bool $.focusable = False;
+
+#|( Whether this widget is disabled: greyed out on screen and skipped
+    by every focus path. False by default.
+
+    Deliberately B<not> the same knob as C<focusable>. C<focusable> says
+    what kind of widget this is — a Button is focusable, a Text is not —
+    and never changes over a widget's life. C<disabled> is a transient
+    state on top of it, so re-enabling a control restores exactly the
+    focus behaviour it was built with, without anyone having to
+    remember what that was.
+
+    Set it through C<set-disabled>, which handles the repaint. See the
+    "Disabled widgets" section above for what greying does and doesn't
+    reach. )
+has Bool $.disabled = False;
 
 #|( When True (the default), this widget's L<Selkie::EffectiveBounds> is
     computed as the intersection of its plane with every ancestor's
@@ -364,6 +500,18 @@ has Bool $.focusable = False;
 has Bool $.clip-to-ancestors is rw = True;
 
 has Selkie::Theme $!theme;
+
+# Last alpha mode pushed to this widget's plane, per channel, so
+# apply-style can skip the FFI call when nothing changed. An undefined
+# entry means "unknown" — the next apply-style will push the mode
+# unconditionally. See reset-style-cache.
+#
+# The defaults are the correct answer for a widget that has not been
+# given a plane yet: ncplane_create zeroes the plane's channels, and
+# zero in both alpha fields is NCALPHA_OPAQUE.
+has AlphaMode $!applied-fg-alpha = AlphaOpaque;
+has AlphaMode $!applied-bg-alpha = AlphaOpaque;
+
 has @!keybinds;
 has @!mouse-handlers;   # MouseHandler — see C<on-click>, C<on-scroll>, etc.
 has $!store;     # Selkie::Store — untyped to avoid circular import
@@ -505,7 +653,7 @@ method set-viewport(:$abs-y! is raw, :$abs-x! is raw, UInt :$rows!, UInt :$cols!
     #    side. The previous `$!abs-y = $abs-y` direct assignment
     #    crashed with "P6opaque: get_boxed_ref could not unbox for the
     #    representation 'P6bigint' of type Scalar" when an upstream
-    #    spesh mis-specialisation (e.g. App::Cairn's old
+    #    spesh mis-specialisation (e.g. App::Mindmoor's old
     #    View::TaskRow memoization, see its revert note for the "3274
     #    bit wide bigint" symptom) put a multi-thousand-bit value in
     #    the slot. The boxed comparison rode through fine but
@@ -672,22 +820,237 @@ method set-theme(Selkie::Theme $t) {
     }
 }
 
-#|( Paint this widget's plane base cell using the active theme's
-    `base` style so `ncplane_erase` and any cell the widget doesn't
+#|( The style painted onto this widget's plane base cell — the colours
+    (and alpha modes) that C<ncplane_erase> and every cell the widget
+    never writes will carry.
+
+    Defaults to the active theme's C<base> slot, which is what makes an
+    unwritten region show the theme's background instead of the
+    terminal's own default. Override to opt a widget out of that:
+    returning a style with C<AlphaTransparent> or C<AlphaBlend>
+    channels turns the widget's whole footprint into an overlay that
+    the planes beneath show through, which is how a scrim is built.
+
+        # A pane that tints whatever is behind it instead of covering it.
+        method base-style(--> Selkie::Style) {
+            Selkie::Style.new(
+                fg => 0x000000, bg => 0x000000,
+                fg-alpha => AlphaBlend, bg-alpha => AlphaBlend,
+            );
+        }
+
+    Only the colours and alpha modes are used. The base cell's style
+    mask stays 0: bold / italic / underline on a base style are ignored,
+    because a base cell has no glyph of its own to decorate. )
+method base-style(--> Selkie::Style) {
+    self.theme.base;
+}
+
+#|( The EGC (extended grapheme cluster) primed into this widget's plane
+    base cell. Defaults to a single space, which is what makes the base
+    cell paint its background across the widget's whole footprint.
+
+    Return the empty string to give the base cell no glyph at all. That
+    stores gcluster 0, the sentinel notcurses's glyph search reads as
+    "this cell contributes nothing — keep looking further down the
+    pile", so text on planes underneath stays legible through this one.
+    Pair it with a transparent or blended C<base-style> for a
+    see-through overlay; on its own (opaque channels, no glyph) it
+    still paints this widget's background over everything below.
+
+        method base-egc(--> Str) { '' }   # glyphs below show through
+
+    Keep it to a single column. The base cell is stamped into every
+    unwritten cell, so a double-width glyph misaligns the entire
+    plane. )
+method base-egc(--> Str) {
+    ' ';
+}
+
+#|( The packed 64-bit notcurses C<channels> word this widget's base
+    cell is primed with, built from C<base-style>. Pure — no plane
+    needed, nothing written — so it's the thing to assert against when
+    you want to know what a custom C<base-style> will actually produce.
+
+    Colours and alpha share the word. C<ncchannel_set> preserves the two
+    alpha bits and C<ncchannel_set_alpha> preserves the RGB bits, so the
+    writes compose in either order; the opaque case is skipped entirely
+    because a zeroed channel already reads as C<NCALPHA_OPAQUE>, which
+    keeps the produced word bit-identical to what Selkie emitted before
+    alpha existed. An undefined C<fg> or C<bg> leaves that channel's
+    "use the default colour" bit clear, exactly as before.
+
+    The packing itself lives on C<Selkie::Style.channels>, so every
+    place Selkie primes a base cell — here, C<Modal>'s scrim, the
+    greyed base C<apply-disabled-effect> writes — produces the word the
+    same way.
+
+    Returns 0 if C<base-style> is undefined. )
+method base-channels(--> UInt) {
+    my $base = self.base-style;
+    return 0 without $base;
+    $base.channels;
+}
+
+#|( Paint this widget's plane base cell from C<base-style> and
+    C<base-egc> so C<ncplane_erase> and any cell the widget doesn't
     explicitly write will carry the theme's background / foreground
     rather than notcurses's default-empty state (which renders as
     the terminal's own default). Safe to call repeatedly and before
     the plane or theme are ready — no-op in those cases. )
 method !sync-plane-base() {
     return without $!plane;
-    my $theme = self.theme;
-    return without $theme.defined;
-    my $base = $theme.base;
-    return without $base.defined;
-    my uint64 $channels = 0;
-    ncchannels_set_fg_rgb($channels, $base.fg) if $base.fg.defined;
-    ncchannels_set_bg_rgb($channels, $base.bg) if $base.bg.defined;
-    ncplane_set_base($!plane, ' ', 0, $channels);
+    return without self.base-style;
+    my $egc = self.base-egc;
+    ncplane_set_base($!plane, $egc // ' ', 0, self.base-channels);
+}
+
+#|( Re-stamp this widget's plane base cell from C<base-style> /
+    C<base-egc>, and every descendant's too.
+
+    The base cell is sticky: C<ncplane_erase> preserves it, so a base
+    that was written once with the wrong colours keeps re-filling every
+    unwritten cell with them no matter how many times the widget
+    re-renders. Anything that changes a base cell behind the framework's
+    back therefore needs a way to put it back, and this is it —
+    C<set-disabled(False)> uses it to undo the greyed bases
+    C<apply-disabled-effect> stamped.
+
+    Same C<self.can> cascade shape as C<set-theme>, so containers
+    (children) and decorators (content) are both reached. Does not mark
+    anything dirty on its own: pair it with C<mark-dirty-tree> when you
+    want the new base to actually reach the screen this frame. )
+method refresh-plane-base(--> Nil) {
+    self!sync-plane-base;
+    if self.can('children') {
+        for self.children -> $child {
+            $child.refresh-plane-base;
+        }
+    }
+    if self.can('content') {
+        my $c = self.content;
+        $c.refresh-plane-base if $c.defined;
+    }
+}
+
+#|( Enable or disable this widget and everything under it. Disabled
+    widgets render greyed out and drop out of the Tab cycle, mouse
+    focus, and C<Selkie::App.focus>.
+
+    Both directions force a full subtree repaint, for different
+    reasons, and both are load-bearing:
+
+    =item B<Disabling> has to reach a render pass, because the greyscale post-pass is hooked to the framework's render entry points. A widget that is already clean would otherwise sit there in full colour until something else happened to dirty it.
+    =item B<Re-enabling> has to repaint because greying is destructive. Cells are converted in place — there is no original to restore — so the only way back to the real colours is to draw them again. The base cells are put back first (C<refresh-plane-base>), then the tree is marked dirty so every widget redraws over its own greyed cells.
+
+    Cheap in the only sense that matters: this is a state change a user
+    triggers, not per-frame work. Enabling and disabling on every frame
+    would repaint the subtree on every frame.
+
+    No-op when the state is already what you asked for, so calling it
+    unconditionally from a subscription is fine. )
+method set-disabled(Bool $disabled --> Nil) {
+    my Bool $new = ?$disabled;
+    return if $new === $!disabled;
+    $!disabled = $new;
+    self.refresh-plane-base unless $new;
+    self.mark-dirty-tree;
+}
+
+#|( Grey this widget's plane and every descendant's, in place.
+
+    Called by the framework immediately after a disabled widget renders
+    — you do not normally call it yourself; C<set-disabled(True)> is the
+    public door. Override it if a widget needs a different disabled
+    treatment (or none at all, for content that must stay legible).
+
+    Two halves, because notcurses splits a plane's cells two ways:
+
+    =item The B<framebuffer> — every cell the widget actually wrote — is greyed cell by cell (see C<greyscale-plane>).
+    =item The B<base cell> is not in the framebuffer, so it is re-stamped from C<base-style.greyscale>. That is what greys everything the widget left unwritten, which on a typical pane is most of it: an unwritten cell has no glyph, and notcurses substitutes the base cell for it outright.
+
+    Both halves use the same Rec. 601 conversion — see
+    C<Selkie::Style.greyscale-rgb> — so a re-stamped base and a greyed
+    cell agree exactly on any given colour.
+
+    No plane, no-op: safe to call on a widget that has never been
+    mounted. The recursion into children and content runs regardless,
+    since a plane-less grouping node can still own mounted children. )
+method apply-disabled-effect(--> Nil) {
+    if $!plane {
+        self.greyscale-plane;
+        my $base = self.base-style;
+        if $base.defined {
+            my $egc = self.base-egc;
+            ncplane_set_base($!plane, $egc // ' ', 0, $base.greyscale.channels);
+        }
+    }
+    # Recurse regardless of our own plane: a widget can legitimately be
+    # plane-less (never mounted, or a pure grouping node) while its
+    # children are mounted and visible.
+    if self.can('children') {
+        for self.children -> $child {
+            $child.apply-disabled-effect;
+        }
+    }
+    if self.can('content') {
+        my $c = self.content;
+        $c.apply-disabled-effect if $c.defined;
+    }
+}
+
+#|( Grey this widget's own plane's framebuffer, cell by cell. Does not
+    recurse and does not touch the base cell — C<apply-disabled-effect>
+    is the entry point that does both. No-op without a plane.
+
+    B<Why not C<ncplane_greyscale>?> notcurses ships exactly this
+    operation as a single native call, and it is the wrong one. It
+    converts every cell unconditionally, and a channel marked "use the
+    default colour" reads back as C<0, 0, 0> — so it writes that cell
+    out as an B<explicit black>, permanently. Selkie leans hard on
+    default channels: several theme slots (C<text>, C<text-dim>,
+    C<text-highlight>) set only a foreground, and every unwritten cell
+    is default in both. Flattening them to black is not a greyed
+    widget, it is a black rectangle, and it also defeats the base-cell
+    substitution this method's caller relies on. Verified against
+    notcurses directly, not inferred.
+
+    So the walk is done here instead. Per cell: read the channels
+    (C<ncplane_at_yx_cell>, no allocation), run them through
+    C<Selkie::Style.greyscale-channels>, and write the result back with
+    a 1x1 C<ncplane_stain>. C<stain> is the right write because it
+    touches channels only — no glyph is rewritten, so double-width
+    glyphs survive and the EGC pool doesn't churn — and it skips cells
+    with no glyph, which is exactly the set that should keep falling
+    through to the (already greyed) base cell.
+
+    A cell whose greyed channels equal its current ones — anything
+    already achromatic, and every cell that is nothing but defaults —
+    skips the write, so the common case is one native call per cell and
+    no mutation at all.
+
+    B<Cost.> This is O(rows x cols) native calls, against
+    C<ncplane_greyscale>'s one. It runs only for disabled widgets, and
+    only on frames where they actually re-rendered, so an app with
+    nothing disabled pays nothing; but disabling a full-screen root is
+    a few thousand FFI crossings per repaint. Disable the panel, not
+    the screen. )
+method greyscale-plane(--> Nil) {
+    return without $!plane;
+    return unless $!rows && $!cols;
+    # One cell struct reused for the whole walk: ncplane_at_yx_cell
+    # duplicates into it, releasing whatever it held from the previous
+    # iteration, so there is nothing to clean up between cells.
+    my $cell = Nccell.new;
+    for ^$!rows -> $y {
+        for ^$!cols -> $x {
+            next if ncplane_at_yx_cell($!plane, $y, $x, $cell) < 0;
+            my UInt $channels = $cell.channels;
+            my UInt $grey = Selkie::Style.greyscale-channels($channels);
+            next if $grey == $channels;
+            ncplane_stain($!plane, $y, $x, 1, 1, $grey, $grey, $grey, $grey);
+        }
+    }
 }
 
 # --- Private helpers (accessible to composed roles/classes) ---
@@ -817,6 +1180,36 @@ method update-sizing(Sizing $s) {
     $!parent.mark-dirty if $!parent.defined;
 }
 
+#|( Update the widget's B<cross>-axis sizing declaration at runtime and
+    request a re-layout — the C<cross-sizing> counterpart of
+    C<update-sizing>.
+
+    Pass an undefined C<Sizing> to go back to filling the container's
+    cross axis:
+
+        $card.update-cross-sizing(Sizing.fixed(40));   # 40 columns in a VBox
+        $card.update-cross-sizing(Sizing);             # back to full width
+)
+method update-cross-sizing(Sizing $s) {
+    $!cross-sizing = $s;
+    self.mark-dirty;
+    $!parent.mark-dirty if $!parent.defined;
+}
+
+#|( Override the container's C<align-items> for this widget alone, and
+    request a re-layout. Pass an undefined C<CrossAlign> to go back to
+    inheriting:
+
+        $badge.set-align-self(CrossEnd);      # bottom of an HBox row
+        $badge.set-align-self(CrossAlign);    # whatever the row says
+)
+method set-align-self(CrossAlign $a) {
+    return if $a === $!align-self;
+    $!align-self = $a;
+    self.mark-dirty;
+    $!parent.mark-dirty if $!parent.defined;
+}
+
 # --- Framework-internal methods (public for cross-widget access) ---
 
 #|( Create and take ownership of a notcurses plane, sized and positioned
@@ -831,6 +1224,12 @@ method init-plane(NcplaneHandle $parent-plane, UInt :$y = 0, UInt :$x = 0,
     $!cols = $cols;
     $!y = $y;
     $!x = $x;
+    # A plane straight out of ncplane_create has zeroed channels, which
+    # is NCALPHA_OPAQUE on both. Recording that (rather than "unknown")
+    # is what keeps the first apply-style of an ordinary opaque widget
+    # free of any alpha FFI at all.
+    $!applied-fg-alpha = AlphaOpaque;
+    $!applied-bg-alpha = AlphaOpaque;
     # Paint the theme background onto this plane's base cell so
     # erase / unwritten regions carry the theme colour rather than
     # falling through to "terminal default" (which visibly breaks
@@ -849,6 +1248,11 @@ method adopt-plane(NcplaneHandle $plane, UInt :$rows, UInt :$cols) {
     $!cols = $cols;
     $!y = 0;
     $!x = 0;
+    # Unlike init-plane, an adopted plane has a history: whoever owns it
+    # may have left either channel non-opaque. Drop to "unknown" so the
+    # first apply-style states the alpha explicitly instead of trusting
+    # an assumption about someone else's plane.
+    self.reset-style-cache;
 }
 
 #|( Mark this widget dirty so it re-renders on the next frame. Also
@@ -913,14 +1317,70 @@ method clear-dirty() {
     $!dirty = False;
 }
 
-#|( Apply a C<Selkie::Style> (fg, bg, bold/italic/underline) to the
-    widget's plane so subsequent C<ncplane_putstr_yx> calls pick up
-    those attributes. Handles the three distinct notcurses calls
-    (styles, fg, bg) in one shot. )
+#|( Apply a C<Selkie::Style> (fg, bg, bold/italic/underline, alpha) to
+    the widget's plane so subsequent C<ncplane_putstr_yx> calls pick up
+    those attributes. Handles the distinct notcurses calls (styles, fg,
+    bg, and the two alpha channels) in one shot.
+
+    Alpha is applied through C<sync-plane-alpha>, which skips the FFI
+    entirely when the plane already carries the requested modes — the
+    all-opaque case, which is every widget that never mentions alpha,
+    costs two identity comparisons and no native calls. )
 method apply-style(Selkie::Style $style) {
     ncplane_set_styles($!plane, $style.styles);
     ncplane_set_fg_rgb($!plane, $style.fg) if $style.fg.defined;
     ncplane_set_bg_rgb($!plane, $style.bg) if $style.bg.defined;
+    self.sync-plane-alpha($style);
+}
+
+#|( Push C<$style>'s alpha modes onto the plane, skipping any channel
+    that is already in the requested state.
+
+    C<apply-style> calls this; you only need it directly if you're
+    driving the plane's channels yourself and want the same caching.
+    Note that the cache tracks what B<Selkie> put on the plane — if you
+    call C<ncplane_set_fg_alpha> behind the framework's back, call
+    C<reset-style-cache> afterwards. )
+method sync-plane-alpha(Selkie::Style $style --> Nil) {
+    my $fg-alpha = $style.effective-fg-alpha;
+    my $bg-alpha = $style.effective-bg-alpha;
+    # The hot path is both channels already in the requested state:
+    # two identity comparisons and out, no allocation, no native call.
+    return if $fg-alpha === $!applied-fg-alpha && $bg-alpha === $!applied-bg-alpha;
+    self.apply-plane-alpha(
+        $fg-alpha === $!applied-fg-alpha ?? AlphaMode !! $fg-alpha,
+        $bg-alpha === $!applied-bg-alpha ?? AlphaMode !! $bg-alpha,
+    );
+    $!applied-fg-alpha = $fg-alpha;
+    $!applied-bg-alpha = $bg-alpha;
+    Nil
+}
+
+#|( The one place Selkie hands an alpha mode to notcurses. An undefined
+    argument means "leave that channel alone", which is what
+    C<sync-plane-alpha> passes for a channel whose mode hasn't changed.
+
+    Separated out as the single FFI seam so the caching above it can be
+    tested without a live plane, and so a widget with an unusual plane
+    arrangement (a second blit plane, say) can redirect the writes. )
+method apply-plane-alpha(AlphaMode $fg-alpha, AlphaMode $bg-alpha --> Nil) {
+    ncplane_set_fg_alpha($!plane, alpha-constant($fg-alpha)) if $fg-alpha.defined;
+    ncplane_set_bg_alpha($!plane, alpha-constant($bg-alpha)) if $bg-alpha.defined;
+    Nil
+}
+
+#|( Forget what C<apply-style> believes the plane's alpha state to be,
+    so the next C<apply-style> pushes both channels unconditionally.
+
+    The escape hatch for anything that changes the plane's channels
+    outside the framework — a raw C<ncplane_set_bg_alpha> call, a plane
+    swapped in from elsewhere, a C<ncplane_erase_region> variant that
+    resets state. Cheap and always safe: the worst case is two
+    redundant native calls on the next render. )
+method reset-style-cache(--> Nil) {
+    $!applied-fg-alpha = AlphaMode;
+    $!applied-bg-alpha = AlphaMode;
+    Nil
 }
 
 # --- Public API ---

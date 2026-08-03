@@ -14,7 +14,8 @@ use Selkie::App;
 #     the loop at the hot rate for its whole lifetime;
 #   - whichever source wants the faster rate wins;
 #   - the result never exceeds the configured hot rate (apps with a
-#     slow hot-hz must not accelerate at idle).
+#     slow hot-hz must not accelerate at idle);
+#   - a running animation bypasses the ladder entirely.
 
 my constant HOT60   = 1e0 / 60e0;
 my constant HZ30    = 1e0 / 30e0;
@@ -22,11 +23,11 @@ my constant HZ12    = 1e0 / 12e0;
 my constant HZ4     = 1e0 /  4e0;
 my constant TOL      = 1e-9;
 
-sub budget(Num() $hot, Num() $user, Num() $store --> Num) {
-    Selkie::App::pick-frame-budget($hot, $user, $store);
+sub budget(Num() $hot, Num() $user, Num() $store, Bool :$animating = False --> Num) {
+    Selkie::App::pick-frame-budget($hot, $user, $store, :$animating);
 }
 
-plan 5;
+plan 6;
 
 subtest "user activity drives the full ladder" => {
     plan 8;
@@ -87,4 +88,39 @@ subtest "deep idle is the slowest tier" => {
     # frame no matter how long the app sits.
     is-approx budget(HOT60, 1e6, 1e6), HZ4, TOL,
         "arbitrarily long idle still ticks at 4 Hz";
+};
+
+subtest "while animating, the budget is hot regardless of idle-for" => {
+    plan 7;
+    # An animation is sampled rather than triggered: it needs frames
+    # for its whole duration whether or not anything else has happened
+    # lately. Sampling a 150 ms tween at the 4 Hz deep-idle rung would
+    # give it one single frame.
+    #
+    # This is deliberately NOT implemented by poking the user-activity
+    # clock, which would leave a 30-second hot tail behind every
+    # animation — the exact battery cost the ladder exists to avoid.
+    # The override is checked here, and released the instant the last
+    # tween finishes (see t/95).
+    is-approx budget(HOT60, 0e0, 0e0, :animating), HOT60, TOL,
+        "active user + animating → hot";
+    is-approx budget(HOT60, 45e0, 999e0, :animating), HOT60, TOL,
+        "30 Hz rung is overridden";
+    is-approx budget(HOT60, 90e0, 999e0, :animating), HOT60, TOL,
+        "12 Hz rung is overridden";
+    is-approx budget(HOT60, 999e0, 999e0, :animating), HOT60, TOL,
+        "4 Hz deep-idle rung is overridden";
+    is-approx budget(HOT60, 1e6, 1e6, :animating), HOT60, TOL,
+        "arbitrarily long idle is overridden";
+
+    # Still never faster than the app asked for: an app that pinned
+    # itself to 10 Hz does not get 60 Hz because it animated.
+    my $slow-hot = 1e0 / 10e0;
+    is-approx budget($slow-hot, 999e0, 999e0, :animating), $slow-hot, TOL,
+        "10 Hz app animating → 10 Hz, not 60";
+
+    # And the flag defaults off, so nothing changes for apps that
+    # never animate.
+    is-approx budget(HOT60, 999e0, 999e0), HZ4, TOL,
+        "not animating → the ladder is untouched";
 };

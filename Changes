@@ -2,6 +2,324 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.11.0  2026-08-03T11:57:56+01:00
+    - [2026-08-02] Two of the framework's own overlays can now fade
+      themselves, both strictly opt-in and both off by default:
+      Selkie::App.new(:animate-backdrop) makes show-modal ramp a
+      BackdropScrim modal's scrim up over ~120 ms, and
+      :animate-toast makes the toast bar resolve in over ~100 ms and
+      dissolve out over the last ~200 ms of its life. Off is the
+      important half — with the flags unset no tween is built, the
+      tween group is never allocated, its per-frame ticker is never
+      registered, and every existing consumer composites the identical
+      cells it always did. Both flags are also runtime-settable
+      (set-animate-backdrop / set-animate-toast) so a "reduce motion"
+      preference can turn them off mid-session, and turning the toast
+      one off cancels a fade in flight rather than freezing a
+      half-transparent bar on screen. What ramps is colour, never
+      alpha: alpha is a two-bit enum, so the scrim's AlphaBlend is held
+      fixed while its RGB walks from the theme's base background (a
+      50/50 mix of the surface with itself — no visible dim) to the
+      modal-scrim slot. Modal gains set-scrim-style /
+      clear-scrim-style / effective-scrim-style / scrim-channels'
+      override, backdrop-fade-endpoints (pure, so a palette's ramp can
+      be asserted without a frame), fade-backdrop-in and
+      cancel-backdrop-fade; Toast gains enable-fade / disable-fade,
+      render-style, and Instant arguments on show and tick so its
+      lifetime is drivable from a test clock. There is deliberately no
+      modal fade-OUT: close-modal destroys the modal synchronously, so
+      an out-fade would have to keep painting into a widget that has
+      already surrendered its planes. Every tween is owned by the
+      widget it animates and cancelled by destroy, by set-backdrop, and
+      by the next show — a fade can never outlive its plane. Soaked at
+      20 000 open/close/flash cycles (460 000 group ticks, spesh
+      enabled and again with MVM_SPESH_NODELAY): no leaks, refcount
+      back at zero after every cycle, flat RSS.
+    - [2026-08-02] Widgets can be disabled: set-disabled greys the
+      subtree in place and drops it from focus. Not via
+      ncplane_greyscale — that walks the framebuffer converting every
+      cell, and a channel marked "use the default" reads back as 0,0,0,
+      so it stamps explicit black over every default-coloured cell and
+      defeats the base-cell fallthrough (verified on a live plane; the
+      first attempt rendered disabled panels as black bars). Instead
+      greyscale-plane walks cells and 1×1-stains only what changed,
+      preserving default-ness, wide glyphs, and never-written cells;
+      Style.greyscale uses notcurses's exact Rec. 601 truncating
+      arithmetic, swept against real ncplane_greyscale output over
+      7550 colours with zero mismatches. Disabled subtrees drop out of
+      focusable-descendants, App.focus refuses them, mouse clicks no
+      longer *focus* them, and the focus invariant re-homes focus off
+      a widget disabled while focused. Two documented limits: Images
+      don't grey (sprixels are pixel data), and a disabled widget does
+      not yet swallow mouse clicks — greyed but still clickable until
+      that semantic gets its own decision. Style.channels is the new
+      public "style → notcurses channel word" packer that base cells,
+      the modal scrim, and the greyscale path all share.
+    - [2026-08-02] Text and the box containers learn alignment. The new
+      Selkie::Align module defines TextAlign (left / center / right,
+      left being exactly what Text always did) and CrossAlign (fill /
+      start / center / end). Text.align x-offsets each line rather than
+      space-padding it, so centred text over a scrim or gradient
+      doesn't stamp opaque background where the base cell should show
+      through; the same offset applies in render-region, so ScrollView
+      content centres too. VBox/HBox gain align-items, and a child can
+      override with align-self plus an optional cross-sizing (a plain
+      Sizing resolved against the parent's cross extent). Defaults are
+      bit-identical to the old fill-everything layout. One deliberate
+      rule: a child whose cross extent resolves to zero is parked but
+      keeps its main-axis slot — a narrow terminal must not silently
+      reflow the stack. Widths are counted in characters, as
+      everywhere else in Selkie; CJK/emoji caveat in the Pod.
+    - [2026-08-02] Gradients. Selkie::Gradient wraps
+      ncplane_gradient / ncplane_stain / ncplane_gradient2x1 behind a
+      four-corner Gradient value class with horizontal / vertical /
+      corners / uniform factories, and — the part that actually earns
+      the wrapper — for-region, which collapses degenerate geometry
+      the way notcurses itself interpolates it (top row, left column,
+      never an invented average), because the raw natives refuse a
+      one-row region with mismatched corners by painting nothing and
+      returning -1. gradient-fill writes glyph + colour (call it
+      before text), gradient-stain recolours existing glyphs (after
+      text, and it skips never-written cells — pad the row with
+      spaces first), gradient-fill-hires doubles vertical resolution
+      with ▀ half-blocks on UTF-8 terminals. Oversized extents clamp
+      to the plane instead of refusing; negative origins throw rather
+      than silently meaning "at the cursor". GradientFill is the
+      trivial decorative-pane widget over the same call.
+    - [2026-08-02] Tweens and an animation budget. Selkie::Tween is a
+      wall-clock interpolator — ease (linear / quad in / out / in-out),
+      lerp-rgb, lerp-style, a Tween class whose tick takes an explicit
+      Instant so tests never sleep, and a TweenGroup that drops
+      completed members. Wall-clock matters: under the idle ladder a
+      throttled tween takes bigger steps but still lands exactly on
+      1.0 and fires on-complete once. Colours lerp; booleans, alpha
+      modes, and mixed defined/undefined colours snap at the halfway
+      point, because notcurses alpha is a two-bit enum and "fade"
+      means interpolating RGB, not opacity. App.tweens hands out one
+      lazily-wired group whose activity pins the render loop at the
+      hot budget (begin-animation / end-animation, refcounted and
+      thread-safe) so an animation started from a background handler
+      isn't ticked at 4 Hz — and costs nothing when idle. Every
+      on-update must mark something dirty; the Pod's examples all do.
+    - [2026-08-02] TabBar grows badges and active-tab variants. Each
+      tab can carry a badge (set-badge / clear-badge, Int badges clamp
+      to 99+ via the default badge-formatter), rendered inside the tab
+      cell so mouse hit-testing tracks it — render and tab-index-at-col
+      now share one !tab-display width computation, which is the real
+      fix; the two had duplicate formulas waiting to drift. Active-tab
+      styles: brackets (the default, byte-identical), underline, and
+      pill (filled with tab-active; a pill stays lit when the bar is
+      unfocused, because unlike brackets it has no glyph to fall back
+      on). FocusColor mode drops the ▶ prefix and marks focus with the
+      new tab-focus-accent theme slot instead — note the slot defaults
+      to border-focused, whose bg replaces a pill's fill; give it a bg
+      of its own if you combine pill with FocusColor.
+    - [2026-08-02] Checkbox glyphs are configurable: checked-glyph /
+      unchecked-glyph (defaults [x] / [ ], byte-identical) plus
+      set-glyphs. Keep the two the same width or the label jitters on
+      toggle; ☑/☐ render double-width in some terminal/font combos,
+      which is why ASCII stays the default. RadioGroup has the same
+      hardcoding and is a deliberate follow-up, not changed here.
+    - [2026-08-02] Table showed one row fewer than it held. The body
+      height was computed from `self.rows`, which inside this class is
+      Table's own row-data accessor shadowing Selkie::Widget's
+      plane-height accessor of the same name — so the body was always
+      exactly one shorter than the data regardless of how tall the
+      plane was. Three symptoms, all silent: the last row was
+      unreachable even in a plane with room to spare; the overflow
+      test degenerated to `elems > elems - 1`, always true, so the
+      scrollbar was always drawn and always took a column away from
+      the last flex column; and PageUp / PageDown jumped by the row
+      count instead of a screenful. The height now comes from the
+      Widget role explicitly, and is exposed as the new plane-free
+      `body-height` accessor — the number to add 1 to when sizing a
+      table that should show everything without scrolling. No API
+      changed; existing tables gain their missing row and, where they
+      fit, their missing column.
+    - [2026-08-02] Styles carry alpha, and widgets can own their plane's
+      base cell. The new Selkie::Alpha module defines AlphaMode —
+      AlphaOpaque, AlphaBlend, AlphaTransparent, AlphaHighContrast —
+      plus alpha-constant to reach the matching NCALPHA_* value. Read
+      its Pod before reaching for any of this: notcurses stores alpha in
+      two bits per channel, so those four values are the entire space.
+      There is no 30% opacity and no alpha to fade out; one AlphaBlend
+      layer over an opaque one is an exact (truncating) 50/50 mix of
+      the two colours, and a darker overlay means a darker colour, not
+      more alpha. Anything that wants a smooth transition interpolates
+      RGB.
+      Selkie::Style gains fg-alpha and bg-alpha, undefined by default
+      and resolving through effective-fg-alpha / effective-bg-alpha to
+      AlphaOpaque — the same "undefined means don't care" convention fg
+      and bg already use, so every existing style renders exactly as it
+      did. merge treats them like the colours rather than the flags:
+      an alpha the override sets wins, an alpha it leaves undefined
+      inherits, and because AlphaOpaque is a value like any other an
+      override can pin one element opaque over a translucent base.
+      AlphaHighContrast is foreground-only — notcurses returns -1 and
+      drops the write for a background — so constructing a Style with
+      bg-alpha => AlphaHighContrast now throws at the construction site
+      instead of failing silently several layers away.
+      Widget.apply-style pushes both alpha modes to the plane, but only
+      when they differ from the last modes it pushed: a per-widget cache
+      keeps the all-opaque case — which is every widget that never
+      mentions alpha — free of any additional native calls. init-plane
+      records the fresh plane's known-opaque state; adopt-plane, which
+      borrows a plane with a history, drops the cache to unknown so the
+      first apply-style states both channels explicitly. Anything that
+      sets the plane's alpha behind Selkie's back should call the new
+      reset-style-cache afterwards.
+      Finally, the plane's base cell — what ncplane_erase fills with and
+      what shows wherever render never writes — is now behind two
+      overridable hooks: base-style (default: the theme's base slot) and
+      base-egc (default: a single space). Returning '' from base-egc
+      leaves the cell with no glyph at all, which is gcluster 0, which
+      is the sentinel notcurses's glyph search reads as "keep looking
+      further down the pile" — pair it with a blended or transparent
+      base-style and a widget becomes a see-through overlay instead of
+      an opaque rectangle. base-channels exposes the packed 64-bit word
+      the pair produces, plane-free, for callers and tests. With the
+      defaults, that word and the base EGC are bit-for-bit what Selkie
+      has always emitted: 0x40C0C0C0401A1A2E and ' ' for the built-in
+      theme, pinned by t/87-alpha so no future change to this path can
+      move a pixel unnoticed.
+    - [2026-08-02] Modal gains backdrop modes and an optional frame.
+      `backdrop` takes a BackdropMode — exported by
+      Selkie::Widget::Modal itself, not by `use Selkie` — and picks what
+      the dialog does with the screen it covers. BackdropOpaque is the
+      default and is byte-for-byte what Modal has always drawn.
+      BackdropScrim leaves the screen visible and tints it through the
+      new modal-scrim theme slot: the scrim plane has no glyph of its
+      own (an empty base EGC is gcluster 0, so notcurses's glyph search
+      falls through to the text underneath) and both its channels blend,
+      so colours come back mixed 50/50 with the scrim colour. A deeper
+      dim is a darker scrim colour, never "more alpha" — there is no
+      fractional alpha (see Selkie::Alpha). Caveat, documented under
+      "Scrim and images": a scrim ERASES a sprixel beneath it, because
+      blending sets the cell's blend count and notcurses's paint_sprixel
+      wipes the cell outright, so use BackdropOpaque over Image content.
+      BackdropNone draws no backdrop plane at all, which fixes a latent
+      bug: `dim-background => False` used to show a flat rectangle
+      rather than the screen behind it, because the modal's own
+      full-screen plane carries an opaque base cell that occluded
+      everything on its own. Its base cell now goes fully transparent
+      with no glyph in both see-through modes, so the screen genuinely
+      shows through. dim-background still works and still defaults to
+      True; it is now derived from backdrop rather than stored beside
+      it, so the two cannot disagree, and an explicit backdrop wins if
+      you pass both. set-backdrop switches modes at runtime.
+      `framed => True` wraps the dialog in a Selkie::Widget::Border —
+      the home for a title and a key-hint strip, so a dialog can drop
+      the hand-rolled header and footer Text rows it would otherwise
+      need. frame-style, frame-glyphs, frame-title, frame-title-align,
+      frame-bottom-title, frame-bottom-title-align and frame-padding
+      (default 1) configure it; set-frame-title / set-frame-bottom-title
+      update it live, and `.frame` hands you the Border for anything
+      else. The frame is chrome, not content: `.content` still answers
+      YOUR widget, focusable-descendants is unchanged, and the Tab cycle
+      never lands on the frame. It does eat interior space, though —
+      two rows and columns of edge plus the padding on each side — so
+      the new plane-free content-extent(rows, cols) is what a content
+      layout should be sized against, and modal-rect(rows, cols) gives
+      the dialog rectangle. handle-resize cascades the interior, not the
+      dialog rectangle, so a framed modal's flex spacers land where they
+      should. Four theme slots come with it, each defaulting to an
+      existing one so turning framing on changes layout and never
+      palette: modal-frame (= border), modal-title (= overlay-title),
+      modal-key (= overlay-key) and modal-scrim.
+      Border grew the mechanism the frame uses: style-slot,
+      focused-style-slot, title-slot and bottom-title-slot name the
+      theme slots a frame and its two titles paint from. Names are
+      resolved through Theme.slot on every render, so a Border
+      configured this way follows a live theme swap where a pushed
+      set-style-override would not; app-specific %.custom slots work
+      too. The defaults ('border' / 'border-focused', and no slot of
+      their own for the titles) make exactly the native calls Border
+      always made. Pointing both style slots at one name opts a Border
+      out of focus-reactive colouring without touching
+      focus-from-store — which is what Modal's frame does, since a
+      modal is a focus trap and something inside it is focused
+      essentially always.
+      Also fixed on the way past: Modal.render threw outright on a
+      terminal smaller than the 3x10 dialog floor (a negative origin
+      coerced to UInt). The origin now clamps at 0.
+    - [2026-08-02] VBox and HBox gain gap; Border gains padding. `gap`
+      reserves cells between children — set it in the constructor or
+      with set-gap — and replaces the empty-Text-spacer idiom outright:
+      a gap is not a widget, so it costs no plane and paints nothing
+      (the container's own plane base shows through, which is what
+      makes it read as breathing room rather than a strip of a
+      different colour). Gutters are strictly between children: no
+      leading or trailing gap, and none beside a child allocated zero
+      cells, so collapsing a child with Sizing.fixed(0) — the hidden-
+      child idiom — takes its gutter with it instead of leaving a
+      double gap. Selkie::Layout::Allocate does the arithmetic:
+      allocate-along-axis picks up a :gap named argument and runs its
+      three passes over the content box (the axis total minus the newly
+      exported gap-reserve), so Sizing.percent now means percent-of-
+      content-box the way it does inside a CSS flex container. Split
+      deliberately has no gap — it separates its panes with a divider
+      it draws and drags itself.
+      Border's `padding` insets the content from the frame: a uniform
+      constructor shorthand that fans out to padding-top / -right /
+      -bottom / -left (an explicitly-passed edge wins, so
+      `padding => 1, padding-top => 0` is the titled-panel case), plus
+      set-padding and set-padding-edges afterwards. The content box is
+      exposed as the plane-free `inner-rect(rows, cols)` for callers
+      and tests. Padding can squeeze that box to nothing on either
+      axis, and a zero row or column count is a resize notcurses
+      refuses — which would leave the content plane at its previous,
+      larger geometry, painting straight through the frame — so Border
+      parks the content for as long as either extent is zero and
+      restores it on the first render with room, mirroring VBox's
+      handling of zero-allocation children. Titles are unaffected by
+      padding; they live on the frame.
+      gap => 0 and padding => 0 are the defaults and are bit-identical
+      to the previous layout, allocation for allocation: every golden
+      in this distro and in App-Cantina and App-Mindmoor is unchanged.
+    - [2026-08-02] Border gains glyph sets and title placement. The
+      new Selkie::BorderStyle module carries a BorderKind enum
+      (BorderSingle, BorderRounded, BorderDouble, BorderHeavy,
+      BorderAscii), a TitleAlign enum (TitleLeft, TitleCenter,
+      TitleRight), and the six-glyph BorderGlyphs value class those
+      kinds resolve to via a cached .for(). Border picks a kind with
+      border-style, or takes an explicit BorderGlyphs table via
+      border-glyphs / set-border-glyphs which wins over the kind
+      (effective-glyphs is the resolution both the painter and callers
+      use); it also gains title-align, a second bottom-title with its
+      own bottom-title-align (the key-hint slot), and title-prefix /
+      title-suffix around both. Note that border-style is about glyphs
+      only — set-style-override and the border / border-focused theme
+      slots still own the colours, and the two compose. Selkie
+      deliberately does NOT downgrade to ASCII on locale or terminal
+      detection, which would make rendering (and every snapshot)
+      environment-dependent; BorderAscii is the escape hatch you
+      choose. Defaults reproduce the previous frame cell-for-cell —
+      every existing golden in this distro and in App-Cantina is
+      byte-identical — with one deliberate exception: a title long
+      enough to be truncated to the full interior width used to be
+      painted at column 2, running its last character over the
+      top-right corner glyph, and is now pulled back to column 1 so
+      the corner survives. Internally the frame painter is one private
+      !paint-frame shared by the initial draw and the post-content
+      redraw that covers image sprixel bleed (the :edges-only pass,
+      which now re-stamps the bottom title after repainting the edge
+      it sits on), and each horizontal run is a single putstr instead
+      of one FFI call per column.
+    - [2026-08-01] Shutdown tty restore is now spawn-free and
+      step-isolated. The old restore shelled out to `stty` — if the
+      process's working directory had been deleted or renamed while
+      the app ran, posix_spawn failed with ENOENT, the resulting
+      X::Proc::Unsuccessful broke on a thread-pool thread, escaped
+      the caller-side try, and propagated out of shutdown — skipping
+      notcurses_stop and the escape-sequence backstop and leaving
+      the terminal raw in the alt-screen. Capture/restore now use
+      in-process tcgetattr/tcsetattr NativeCall bindings treating
+      the termios snapshot as an opaque blob (no child process, no
+      cwd dependence, portable across glibc/musl/macOS; Windows
+      keeps its /dev/tty-existence early-return), and both restore
+      calls in shutdown are wrapped in !try-log like every other
+      step so nothing can strand the backstop chain again.
+
 0.10.0  2026-07-08T17:38:27+01:00
     - [2026-07-08] TextInput decorations: new pull-based
       highlight-provider (per-span buffer coloring via the new
@@ -1099,7 +1417,7 @@ Revision history for Selkie
       the macOS-specific symptom where a terminal resize during idle
       wasn't picked up until the user pressed a key — most visible in
       App::Cantina, where stale avatar sprixels stayed painted at the
-      old position. Cairn and any future Image-using consumer benefits
+      old position. Mindmoor and any future Image-using consumer benefits
       too.
 
     - `Widget::CardList.bottom-anchor`: new opt-in Bool attribute
@@ -1347,7 +1665,7 @@ Revision history for Selkie
       duration. The main loop in `Selkie::App.run` treated it as
       a blocking wait, so it spun ~378 000 times per second
       instead of ~60, pinning a CPU core at ~100%. Measured on
-      Cairn: `powermetrics` decayed power score dropped from
+      Mindmoor: `powermetrics` decayed power score dropped from
       ~29 327 (above WindowServer, ~164× Cubase 14) to ~58 — a
       ~500× reduction — after wiring an elapsed-based sleep
       fallback into the loop. The loop now computes the actual

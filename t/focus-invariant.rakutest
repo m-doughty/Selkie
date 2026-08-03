@@ -16,7 +16,7 @@ use Selkie::Sizing;
 #
 # The App-instance-level flows (switch-screen focus save/restore,
 # add-screen staleness, close-modal fallback, the run-loop guard) are
-# covered by manual verification in Cairn and Cantina — see the plan
+# covered by manual verification in Mindmoor and Cantina — see the plan
 # at /Users/invisietch/.claude/plans/let-s-make-a-detailed-precious-tiger.md.
 # Building an in-process App test harness is tracked as future work
 # (TODO.md "two-layer test harness" entry).

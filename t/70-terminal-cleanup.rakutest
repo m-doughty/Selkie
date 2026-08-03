@@ -1,9 +1,12 @@
 use Test;
 use lib 'lib';
 
-use Selkie::App;
+use NativeCall;
 
-plan 22;
+use Selkie::App;
+use Selkie::App::Internal::Terminal;
+
+plan 31;
 
 # build-terminal-cleanup-sequence is the escape-sequence backstop
 # emitted at the end of Selkie::App.shutdown to defend against
@@ -87,3 +90,51 @@ like $lifecycle-src, /'try-log(' <-[)]>* 'screen-manager-destroy' <-[)]>* '$!scr
 
 like $shutdown-body, /'try-log(' <-[)]>* 'notcurses-stop' <-[)]>* 'notcurses_stop'/,
     'notcurses_stop is wrapped via !try-log';
+
+# The tty restores must be step-isolated too. In the wild, the old
+# spawn-based stty restore failed asynchronously (process cwd renamed
+# away → posix_spawn ENOENT → X::Proc::Unsuccessful broken on a
+# thread-pool thread), escaped its internal `try`, and propagated out
+# of shutdown — skipping notcurses_stop and the escape-sequence
+# backstop. Wedged terminal, the exact outcome the restore exists to
+# prevent.
+like $shutdown-body, /'try-log(' <-[)]>* 'restore-tty-pre-stop' <-[)]>* 'restore-tty-state'/,
+    'pre-stop tty restore is wrapped via !try-log';
+like $shutdown-body, /'try-log(' <-[)]>* 'restore-tty-post-stop' <-[)]>* 'restore-tty-state'/,
+    'post-stop tty restore is wrapped via !try-log';
+
+# --- Spawn-free termios capture/restore ---------------------------------
+#
+# The capture/restore pair must never spawn a child process: a deleted
+# or renamed cwd makes every spawn fail with ENOENT, and shutdown is
+# exactly the moment we can least afford that. Lock in the in-process
+# tcgetattr/tcsetattr implementation.
+
+my $terminal-src = $?FILE.IO.parent.parent
+    .add('lib/Selkie/App/Internal/Terminal.rakumod').slurp;
+
+like   $terminal-src, /'tcgetattr'/, 'capture uses in-process tcgetattr';
+like   $terminal-src, /'tcsetattr'/, 'restore uses in-process tcsetattr';
+unlike $terminal-src, /'qx{' | 'try shell'/,
+    'Terminal role never spawns a child process';
+
+# Behavioral roundtrip via a probe class composing the role. Written to
+# hold with or without a usable /dev/tty (headless CI has none): capture
+# returns the undefined CArray[uint8] sentinel there and restore is a
+# gated no-op, while on a real terminal the roundtrip re-applies the
+# termios state we just read — idempotent either way.
+my class TtyProbe does Selkie::App::Internal::Terminal {
+    method capture()      { self!capture-tty-state }
+    method restore()      { self!restore-tty-state }
+    method adopt($state)  { $!saved-tty-state = $state }
+}
+
+my $probe = TtyProbe.new;
+my $state;
+lives-ok { $state = $probe.capture }, 'capture-tty-state lives';
+ok ($state.defined ?? $state ~~ CArray[uint8] !! $state === CArray[uint8]),
+    'capture returns a termios blob, or the undefined sentinel without a tty';
+lives-ok { $probe.adopt($state); $probe.restore },
+    'restore after capture lives (idempotent re-apply on a real tty)';
+lives-ok { $probe.adopt(CArray[uint8]); $probe.restore },
+    'restore with no saved state is a safe no-op';

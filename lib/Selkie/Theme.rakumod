@@ -118,6 +118,9 @@ themes should override them when they need a fully custom palette.
 =item C<dropdown>, C<dropdown-highlight> — Select dropdown surface and cursor row
 =item C<overlay-title>, C<overlay-key> — modal/overlay headings and key names
 =item C<modal-backdrop> — dim plane behind modals
+=item C<modal-frame>, C<modal-title>, C<modal-key> — a framed C<Selkie::Widget::Modal>'s frame glyphs, top title, and bottom key-hint strip (default: C<border>, C<overlay-title>, C<overlay-key>)
+=item C<modal-scrim> — the colour a C<BackdropScrim> modal tints the screen with (default: black at C<AlphaBlend> on both channels)
+=item C<tab-focus-accent> — accent merged onto a C<FocusColor> C<Selkie::Widget::TabBar>'s active tab while the bar is focused (default: C<border-focused>)
 =item C<toast> — default transient toast style
 =item C<password-empty>, C<password-weak>, C<password-fair>, C<password-good>, C<password-strong>, C<password-very-strong> — password-strength meter bands
 
@@ -167,6 +170,7 @@ C<slot> falls back to the C<base> style if the name isn't registered.
 
 unit class Selkie::Theme;
 
+use Selkie::Alpha;
 use Selkie::Style;
 
 #| The base background and default text color for the theme.
@@ -214,6 +218,14 @@ has Selkie::Style $.tab-active is required;
 #| Inactive tabs in C<Selkie::Widget::TabBar>.
 has Selkie::Style $.tab-inactive is required;
 
+#|( Accent merged onto the active tab of a C<Selkie::Widget::TabBar>
+    running in C<FocusColor> mode while the bar holds focus — the
+    colour that mode spends instead of the C<▶ > prefix's two columns.
+    Defaults to C<border-focused>, so a bar opted into C<FocusColor>
+    picks up the same accent the rest of the chrome uses for focus
+    without the theme having to say anything. )
+has Selkie::Style $.tab-focus-accent = $!border-focused;
+
 #|( Focused button / checkbox style. Defaults to C<tab-active> so
     existing themes inherit an obvious active-control treatment. )
 has Selkie::Style $.control-focused = $!tab-active;
@@ -253,6 +265,31 @@ has Selkie::Style $.overlay-key = $!text-highlight;
 
 #|( Full-screen dim plane behind modal content. )
 has Selkie::Style $.modal-backdrop = Selkie::Style.new(fg => 0x404040, bg => 0x000000);
+
+#|( Frame glyphs of a framed C<Selkie::Widget::Modal>. Defaults to
+    C<border>, so a framed modal looks like any other panel until a
+    theme gives modal chrome a colour of its own. )
+has Selkie::Style $.modal-frame = $!border;
+
+#|( Top title of a framed C<Selkie::Widget::Modal>. Defaults to
+    C<overlay-title>. )
+has Selkie::Style $.modal-title = $!overlay-title;
+
+#|( Bottom title of a framed C<Selkie::Widget::Modal> — the key-hint
+    strip. Defaults to C<overlay-key>. )
+has Selkie::Style $.modal-key = $!overlay-key;
+
+#|( Colour a C<BackdropScrim> modal tints the screen behind it with.
+
+    Both channels default to C<AlphaBlend>, which mixes this colour
+    50/50 with whatever the compositor has accumulated underneath — see
+    L<Selkie::Alpha>. B<There is no fractional alpha>: a deeper dim is a
+    darker C<fg>/C<bg> here, never "more alpha". Black at blend is as
+    dark as one scrim layer gets. )
+has Selkie::Style $.modal-scrim = Selkie::Style.new(
+    fg => 0x000000, bg => 0x000000,
+    fg-alpha => AlphaBlend, bg-alpha => AlphaBlend,
+);
 
 #|( Default transient toast style. )
 has Selkie::Style $.toast = $!tab-active;
@@ -329,6 +366,7 @@ method slot(Str:D $name --> Selkie::Style) {
         when 'divider'           { return $!divider }
         when 'tab-active'        { return $!tab-active }
         when 'tab-inactive'      { return $!tab-inactive }
+        when 'tab-focus-accent'  { return $!tab-focus-accent }
         when 'control-focused'   { return $!control-focused }
         when 'selection'         { return $!selection }
         when 'dropdown'          { return $!dropdown }
@@ -336,6 +374,10 @@ method slot(Str:D $name --> Selkie::Style) {
         when 'overlay-title'     { return $!overlay-title }
         when 'overlay-key'       { return $!overlay-key }
         when 'modal-backdrop'    { return $!modal-backdrop }
+        when 'modal-frame'       { return $!modal-frame }
+        when 'modal-title'       { return $!modal-title }
+        when 'modal-key'         { return $!modal-key }
+        when 'modal-scrim'       { return $!modal-scrim }
         when 'toast'             { return $!toast }
         when 'password-empty'    { return $!password-empty }
         when 'password-weak'     { return $!password-weak }
@@ -373,6 +415,10 @@ method default(--> Selkie::Theme) {
         divider           => Selkie::Style.new(fg => 0x3A3A5A, bg => 0x1A1A2E),
         tab-active        => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x7AA2F7, bold => True),
         tab-inactive      => Selkie::Style.new(fg => 0x8080A0, bg => 0x1A1A2E),
+        # Deliberately identical to border-focused: a FocusColor TabBar
+        # wears the same focus accent as every other piece of chrome
+        # until a theme decides tabs deserve their own.
+        tab-focus-accent  => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E, bold => True),
         control-focused   => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True),
         selection         => Selkie::Style.new(fg => 0x1A1A2E, bg => 0xFFFFFF),
         dropdown          => Selkie::Style.new(fg => 0xC0C0C0, bg => 0x24243E),
@@ -380,6 +426,16 @@ method default(--> Selkie::Theme) {
         overlay-title     => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E, bold => True),
         overlay-key       => Selkie::Style.new(fg => 0xBB99FF, bg => 0x1A1A2E, bold => True),
         modal-backdrop    => Selkie::Style.new(fg => 0x404040, bg => 0x000000),
+        # Deliberately identical to border / overlay-title / overlay-key:
+        # a framed modal must look exactly like the rest of the chrome
+        # until a theme opts into distinct modal colours.
+        modal-frame       => Selkie::Style.new(fg => 0x4A4A6A, bg => 0x1A1A2E),
+        modal-title       => Selkie::Style.new(fg => 0x7AA2F7, bg => 0x1A1A2E, bold => True),
+        modal-key         => Selkie::Style.new(fg => 0xBB99FF, bg => 0x1A1A2E, bold => True),
+        modal-scrim       => Selkie::Style.new(
+            fg => 0x000000, bg => 0x000000,
+            fg-alpha => AlphaBlend, bg-alpha => AlphaBlend,
+        ),
         toast             => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x4A4A8A, bold => True),
         password-empty    => Selkie::Style.new(fg => 0x404040),
         password-weak     => Selkie::Style.new(fg => 0xE06060),

@@ -1,0 +1,14 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+  Notes  [ Tasks 3 ]
+
+  Notes  [ Tasks 3 ]
+--- styles ---
+AAAAAAAAABBBBBBBBBBB
+
+AAAAAAAAAAAAAAAAAAAA
+--- legend ---
+.: (default)
+A: fg=#8080A0 bg=#1A1A2E
+B: fg=#7AA2F7 bg=#1A1A2E styles=BOLD
+C: fg=#C0C0C0 bg=#1A1A2E

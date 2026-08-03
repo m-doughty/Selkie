@@ -96,6 +96,11 @@ method !run-loop(--> Nil) {
     #           30 Hz so background dispatch traffic keeps the queue
     #           draining promptly without pinning the loop at the hot
     #           rate for the worker's whole lifetime.
+    #
+    # App.animating overrides both: while the animation refcount is up
+    # (a live Selkie::Tween, or a hand-rolled begin-animation) the
+    # ladder is bypassed entirely, because an animation needs frames
+    # whether or not the user has touched anything recently.
     my Num $hot-budget = (1e0 / self.hot-hz.Num);
     my Instant $last-user-activity  = now;
     my Instant $last-store-activity = now;
@@ -195,6 +200,7 @@ method !run-loop(--> Nil) {
             $hot-budget,
             ($frame-end - $last-user-activity).Num,
             ($frame-end - $last-store-activity).Num,
+            animating => self.animating,
         );
         my Num $remaining = $budget - ($frame-end - $frame-start).Num;
         while $remaining > 0e0 {
@@ -335,6 +341,10 @@ method !render-frame(Bool :$force = False --> Nil) {
         } else {
             $root.render;
         }
+        # Greyscale post-pass for a whole disabled screen. Descendants
+        # are greyed by their own container's hook; this one exists so
+        # the root itself isn't a blind spot (nothing else renders it).
+        $root.apply-disabled-effect if $root.disabled;
         $any-rendered = True;
     }
 
@@ -349,6 +359,9 @@ method !render-frame(Bool :$force = False --> Nil) {
         } else {
             $top.render;
         }
+        # Same blind-spot cover for the top-most modal: it renders from
+        # here, not from a container, so nothing else would grey it.
+        $top.apply-disabled-effect if $top.disabled;
         $any-rendered = True;
     }
 

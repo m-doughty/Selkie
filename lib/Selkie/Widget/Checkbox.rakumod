@@ -33,6 +33,46 @@ C<set-checked> is idempotent — passing the current value is a no-op and
 doesn't emit on C<on-change>. Safe to call from a store subscription
 without causing feedback loops.
 
+=head1 GLYPHS
+
+The C<[x]>/C<[ ]> indicator is configurable via C<checked-glyph> and
+C<unchecked-glyph> (constructor args, both C<is rw>) or the
+C<set-glyphs> method. Defaults are byte-identical to the historical
+hardcoded pair, so existing code renders exactly as before.
+
+B<Keep both glyphs the same C<.chars> length.> The indicator is
+rendered directly before the label with no fixed-width padding
+between them — if C<checked-glyph> and C<unchecked-glyph> differ in
+length, the label visibly shifts left or right every time the
+checkbox toggles. Mismatched widths aren't rejected (a narrower
+"off" glyph paired with a wrapped/bracketed "on" glyph is a
+legitimate design choice), but the jitter is the tradeoff.
+
+B<Avoid C<☑>/C<☐> (U+2611/U+2610).> These render as ambiguous-width
+in many terminal/font combinations — some environments draw them as
+a single column, others as two, and the mismatch between the two
+glyphs compounds the jitter problem above. That ambiguity is why the
+ASCII C<[x]>/C<[ ]> pair remains the default rather than a Unicode
+checkbox glyph.
+
+Tested alternatives that render consistently:
+
+=item C<[x]> / C<[ ]> — the default, plain ASCII.
+=item C<[✓]> / C<[ ]> — checkmark inside brackets; U+2713 is single-width almost everywhere.
+=item C<(•)> / C<( )> — bullet radio-style indicator.
+=item C<☒> / C<☐> — ballot box with X (U+2612) paired with empty ballot box (U+2610); both single-width in practice, unlike the C<☑> pairing above.
+
+=begin code :lang<raku>
+
+my $cb = Selkie::Widget::Checkbox.new(label => 'Enable notifications');
+$cb.set-glyphs(checked => '[✓]', unchecked => '[ ]');
+
+=end code
+
+C<Selkie::Widget::RadioGroup> has the same C<[x]>/C<[ ]> hardcoding
+and is a natural follow-up for the same treatment, but that widget
+is out of scope here.
+
 =head1 EXAMPLES
 
 =head2 Syncing with the store
@@ -87,6 +127,13 @@ has Supplier $!change-supplier = Supplier.new;
 has UInt $.debounce-ms = 120;
 has Instant $!last-user-toggle;
 
+#| Glyph shown when C<checked> is True. Defaults to C<[x]> — see
+#| L<GLYPHS> for alternatives and the equal-width caveat.
+has Str $.checked-glyph is rw = '[x]';
+
+#| Glyph shown when C<checked> is False. Defaults to C<[ ]>.
+has Str $.unchecked-glyph is rw = '[ ]';
+
 submethod TWEAK() {
     # Primary mouse click toggles, same path as Enter / Space.
     self.on-click: -> $ { self!toggle-from-user };
@@ -133,12 +180,20 @@ method set-focused(Bool $f) {
 #| Whether the checkbox currently has keyboard focus.
 method is-focused(--> Bool) { $!focused }
 
+#|( Set both indicator glyphs at once. See L<GLYPHS> for guidance on
+    keeping C<$checked> and C<$unchecked> the same width. )
+method set-glyphs(Str:D :$checked!, Str:D :$unchecked! --> Nil) {
+    $!checked-glyph   = $checked;
+    $!unchecked-glyph = $unchecked;
+    self.mark-dirty;
+}
+
 method render() {
     return without self.plane;
     ncplane_erase(self.plane);
 
     my UInt $w = self.cols;
-    my $indicator = $!checked ?? '[x]' !! '[ ]';
+    my $indicator = $!checked ?? $!checked-glyph !! $!unchecked-glyph;
     my $display = "$indicator $!label";
     $display = $display.substr(0, $w) if $display.chars > $w;
 

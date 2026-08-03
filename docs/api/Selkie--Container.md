@@ -143,7 +143,7 @@ Remove and destroy every child. Useful before rebuilding the container's content
 method render-children() returns Mu
 ```
 
-Render each child, cascading dirty to the whole subtree if the container itself is dirty. This is the rendering helper you almost always want in a custom container's `render` method — it handles the "parent dirty ⇒ children also need redrawing" rule correctly. Private so composed classes can call it as `self!render-children`.
+Render each child, cascading dirty to the whole subtree if the container itself is dirty. This is the rendering helper you almost always want in a custom container's `render` method — it handles the "parent dirty ⇒ children also need redrawing" rule correctly, and greys out any child that is `disabled`. The greyscale post-pass runs only for children that actually rendered this frame, which is both cheaper and correct: greying is a destructive in-place conversion, so a child that didn't re-render is still carrying the grey cells from the frame it did. A child of a disabled subtree that dirties itself re-dirties its ancestors on the way up, so it is always re-greyed by the same pass that redrew it. Private so composed classes can call it as `self!render-children`.
 
 ### method park
 
@@ -159,7 +159,7 @@ Park self plus every child/content recursively. Container override of Widget.par
 method focusable-descendants() returns Seq
 ```
 
-Depth-first sequence of focusable descendants. Used by `Selkie::App` to build the Tab/Shift-Tab cycle. Walks children recursively, yielding any whose `focusable` is True. Override if your container needs a non-standard traversal order.
+Depth-first sequence of focusable descendants. Used by `Selkie::App` to build the Tab/Shift-Tab cycle. Walks children recursively, yielding any whose `focusable` is True. Override if your container needs a non-standard traversal order. A `disabled` child is skipped **along with its whole subtree** — not just the child itself. Disabling a form section has to take its fields out of the cycle too, or Tab would land inside a greyed-out panel.
 
 ### method destroy
 

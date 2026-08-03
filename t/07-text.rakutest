@@ -1,11 +1,12 @@
 use Test;
 use lib 'lib';
 
+use Selkie::Align;
 use Selkie::Widget::Text;
 use Selkie::Sizing;
 use Selkie::Style;
 
-plan 13;
+plan 14;
 
 subtest "construction defaults" => {
     plan 2;
@@ -113,4 +114,19 @@ subtest "resize does not rewrap when only height changes" => {
     is $t.logical-height, 2, "2 lines at width 10";
     $t.resize(20, 10);
     is $t.logical-height, 2, "still 2 lines after height-only change";
+};
+
+subtest "text is left-aligned unless asked otherwise" => {
+    plan 5;
+    # Back-compat proof for the alignment feature: an untouched Text
+    # reports TextLeft, and every line — short, exact-fit, empty, or
+    # over-long — starts at column 0, which is where Text has always
+    # written them. t/90-text-align covers the other alignments.
+    my $t = Selkie::Widget::Text.new(text => "hi\n\nlonger line here");
+    $t.resize(5, 12);
+    is $t.align, TextLeft, "default alignment is TextLeft";
+    is Selkie::Widget::Text.align-column($t.align, 2,  $t.cols), 0, "short line at 0";
+    is Selkie::Widget::Text.align-column($t.align, 12, $t.cols), 0, "exact fit at 0";
+    is Selkie::Widget::Text.align-column($t.align, 0,  $t.cols), 0, "empty line at 0";
+    is Selkie::Widget::Text.align-column($t.align, 40, $t.cols), 0, "over-long line at 0";
 };

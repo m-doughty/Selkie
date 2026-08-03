@@ -201,7 +201,12 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
         my $w = $target;
         my $focused = self.focused;
         while $w.defined {
-            if $w.focusable {
+            # A disabled widget refuses click-to-focus the same way it
+            # refuses Tab. The walk continues up rather than stopping:
+            # clicking a greyed field inside a live form should still
+            # be able to land on an enclosing focusable, and the
+            # disabled widget's own subtree is unreachable regardless.
+            if $w.focusable && !$w.disabled {
                 self.focus($w) unless $w === $focused;
                 last;
             }

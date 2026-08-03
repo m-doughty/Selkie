@@ -1,10 +1,11 @@
 use Test;
 use lib 'lib';
 
+use Selkie::Alpha;
 use Selkie::Style;
 use Notcurses::Native::Types;
 
-plan 12;
+plan 15;
 
 subtest "basic construction" => {
     plan 6;
@@ -18,12 +19,14 @@ subtest "basic construction" => {
 };
 
 subtest "default construction" => {
-    plan 4;
+    plan 6;
     my $s = Selkie::Style.new;
     nok $s.fg.defined, "fg defaults to undefined";
     nok $s.bg.defined, "bg defaults to undefined";
     nok $s.bold, "bold defaults to False";
     nok $s.italic, "italic defaults to False";
+    nok $s.fg-alpha.defined, "fg-alpha defaults to undefined";
+    nok $s.bg-alpha.defined, "bg-alpha defaults to undefined";
 };
 
 subtest "styles bitmask - none" => {
@@ -99,4 +102,37 @@ subtest "merge - full override" => {
     is $merged.bg, 0x222222, "bg overridden";
     ok $merged.bold, "bold kept via OR";
     ok $merged.italic, "italic from override";
+};
+
+# Alpha follows the colour rule (override wins / undefined inherits),
+# not the flag rule (logical OR) — there is nothing to OR, and an
+# explicit AlphaOpaque has to be able to beat a blended base.
+# The full matrix, including the notcurses-level constants, lives in
+# t/87-alpha.rakutest.
+subtest "merge - alpha override wins" => {
+    plan 2;
+    my $base = Selkie::Style.new(fg-alpha => AlphaBlend, bg-alpha => AlphaBlend);
+    my $over = Selkie::Style.new(fg-alpha => AlphaHighContrast, bg-alpha => AlphaTransparent);
+    my $merged = $base.merge($over);
+    is $merged.fg-alpha, AlphaHighContrast, "fg-alpha overridden";
+    is $merged.bg-alpha, AlphaTransparent, "bg-alpha overridden";
+};
+
+subtest "merge - undefined alpha inherits" => {
+    plan 4;
+    my $base = Selkie::Style.new(fg => 0xFF0000, fg-alpha => AlphaBlend, bg-alpha => AlphaTransparent);
+    my $merged = $base.merge(Selkie::Style.new(fg => 0x00FF00, bold => True));
+    is $merged.fg-alpha, AlphaBlend, "fg-alpha inherited";
+    is $merged.bg-alpha, AlphaTransparent, "bg-alpha inherited";
+    is $merged.fg, 0x00FF00, "colour override still applies";
+    ok $merged.bold, "flag OR still applies";
+};
+
+subtest "merge - explicit opaque beats a blended base" => {
+    plan 3;
+    my $base = Selkie::Style.new(fg-alpha => AlphaBlend, bg-alpha => AlphaBlend);
+    my $merged = $base.merge(Selkie::Style.new(fg-alpha => AlphaOpaque, bg-alpha => AlphaOpaque));
+    is $merged.fg-alpha, AlphaOpaque, "fg-alpha pinned opaque";
+    is $merged.bg-alpha, AlphaOpaque, "bg-alpha pinned opaque";
+    is $merged.effective-bg-alpha, AlphaOpaque, "and resolves opaque";
 };

@@ -4,7 +4,7 @@ use lib 'lib';
 use Selkie::Event;
 use Notcurses::Native::Types;
 
-plan 11;
+plan 12;
 
 subtest "Keybind.parse - simple key" => {
     plan 2;
@@ -58,6 +58,37 @@ subtest "Keybind.parse - navigation keys" => {
     is Keybind.parse('down', -> $ { }).id, NCKEY_DOWN, "down";
     is Keybind.parse('left', -> $ { }).id, NCKEY_LEFT, "left";
     is Keybind.parse('right', -> $ { }).id, NCKEY_RIGHT, "right";
+};
+
+subtest "Keybind.parse - ctrl+digit, all ten digits" => {
+    plan 22;
+    # Consumers bind perspective/tab hotkeys as ctrl+1..ctrl+9 and wrap
+    # the tenth onto ctrl+0 (Mindmoor's perspective row). Digits go
+    # through the generic single-char arm of the parser, so all ten —
+    # including 0 — must parse and match with an exact Ctrl modifier
+    # set. Pinned here because at least one consumer comment claimed
+    # ctrl+0 was unsupported; it never was.
+    for '0' .. '9' -> $d {
+        my $kb = Keybind.parse("ctrl+$d", -> $ { });
+        is $kb.id, $d.ord, "ctrl+$d parses to codepoint of '$d'";
+        my $ev = Selkie::Event.new(
+            id => $d.ord,
+            modifiers => Set(Mod-Ctrl),
+            input-type => NCTYPE_PRESS,
+            event-type => KeyEvent,
+        );
+        ok $kb.matches($ev), "ctrl+$d keybind matches ctrl+$d event";
+    }
+    my $kb0 = Keybind.parse('ctrl+0', -> $ { });
+    my $plain = Selkie::Event.new(
+        id => '0'.ord,
+        modifiers => Set(),
+        input-type => NCTYPE_PRESS,
+        event-type => KeyEvent,
+    );
+    nok $kb0.matches($plain), "ctrl+0 does not match a plain 0 keystroke";
+    dies-ok { Keybind.parse('ctrl+10', -> $ { }) },
+        "two-digit ctrl+10 is rejected (no such key name)";
 };
 
 subtest "Keybind.parse - invalid modifier dies" => {

@@ -3,10 +3,13 @@ use lib 'lib';
 
 use Selkie::Widget::Checkbox;
 use Selkie::Event;
+use Selkie::Layout::VBox;
+use Selkie::Sizing;
 use Selkie::Test::Keys;
+use Selkie::Test::Snapshot;
 use Notcurses::Native::Types;
 
-plan 16;
+plan 20;
 
 subtest "construction with defaults" => {
     plan 4;
@@ -156,4 +159,52 @@ subtest "debounce-ms 0 allows every user toggle" => {
     $cb.handle-event(mouse-event(id => NCKEY_BUTTON1, input-type => NCTYPE_PRESS));
     is $count, 2, "rapid clicks both emit when debounce disabled";
     nok $cb.checked, "two rapid clicks toggle twice";
+};
+
+subtest "default glyphs are byte-identical to the historical hardcoded pair" => {
+    plan 2;
+    my $cb = Selkie::Widget::Checkbox.new(label => 'Test');
+    is $cb.checked-glyph, '[x]', "default checked-glyph is [x]";
+    is $cb.unchecked-glyph, '[ ]', "default unchecked-glyph is [ ]";
+};
+
+subtest "set-glyphs updates both glyphs and marks dirty" => {
+    plan 3;
+    my $cb = Selkie::Widget::Checkbox.new(label => 'Test');
+    $cb.clear-dirty;
+    $cb.set-glyphs(checked => '[✓]', unchecked => '[ ]');
+    is $cb.checked-glyph, '[✓]', "checked-glyph updated";
+    is $cb.unchecked-glyph, '[ ]', "unchecked-glyph updated";
+    ok $cb.is-dirty, "dirty after set-glyphs";
+};
+
+subtest "custom glyphs render in place of the defaults" => {
+    plan 2;
+    my $checked-cb = Selkie::Widget::Checkbox.new(label => 'On');
+    $checked-cb.set-glyphs(checked => '(•)', unchecked => '( )');
+    $checked-cb.set-checked(True);
+    my $checked-out = render-to-string($checked-cb, rows => 1, cols => 20);
+    is $checked-out, '(•) On', "checked custom glyph renders";
+
+    my $unchecked-cb = Selkie::Widget::Checkbox.new(label => 'Off');
+    $unchecked-cb.set-glyphs(checked => '(•)', unchecked => '( )');
+    my $unchecked-out = render-to-string($unchecked-cb, rows => 1, cols => 20);
+    is $unchecked-out, '( ) Off', "unchecked custom glyph renders";
+};
+
+subtest "a disabled checkbox leaves the focus cycle but stays focusable" => {
+    plan 5;
+    my $vbox = Selkie::Layout::VBox.new(sizing => Sizing.flex);
+    my $cb = Selkie::Widget::Checkbox.new(label => 'Enable', sizing => Sizing.fixed(1));
+    $vbox.add($cb);
+
+    nok $cb.disabled, 'not disabled by default';
+    is $vbox.focusable-descendants.List.elems, 1, 'reachable by Tab';
+
+    $cb.set-disabled(True);
+    is $vbox.focusable-descendants.List.elems, 0, 'disabled drops out of the cycle';
+    ok $cb.focusable, 'but focusable is untouched';
+
+    $cb.set-disabled(False);
+    is $vbox.focusable-descendants.List.elems, 1, 're-enabling puts it back';
 };

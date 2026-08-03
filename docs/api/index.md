@@ -105,5 +105,12 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 
 ## Other
 
+- [Selkie::Align](Selkie--Align.md)
+- [Selkie::Alpha](Selkie--Alpha.md)
+- [Selkie::App::Internal::Animation](Selkie--App--Internal--Animation.md)
+- [Selkie::BorderStyle](Selkie--BorderStyle.md)
+- [Selkie::Gradient](Selkie--Gradient.md)
+- [Selkie::Tween](Selkie--Tween.md)
+- [Selkie::Widget::GradientFill](Selkie--Widget--GradientFill.md)
 - [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md)
 

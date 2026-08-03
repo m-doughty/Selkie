@@ -1,0 +1,16 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+▶   Notes    Tasks
+
+    Notes    Tasks
+--- styles ---
+AABBBBBBBBBCCCCCCC
+
+BBBBBBBBBBBEEEEEEE
+--- legend ---
+.: (default)
+A: fg=#FFFFFF bg=#7AA2F7 styles=BOLD
+B: fg=#8080A0 bg=#1A1A2E
+C: fg=#FFFFFF bg=#7AA2F7 styles=BOLD|UNDERLINE
+D: fg=#C0C0C0 bg=#1A1A2E
+E: fg=#8080A0 bg=#1A1A2E styles=UNDERLINE

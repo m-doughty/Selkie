@@ -3,10 +3,12 @@ use lib 'lib';
 
 use Selkie::Widget::Button;
 use Selkie::Event;
+use Selkie::Layout::VBox;
+use Selkie::Sizing;
 use Selkie::Test::Keys;
 use Notcurses::Native::Types;
 
-plan 16;
+plan 17;
 
 subtest "construction" => {
     plan 3;
@@ -232,4 +234,24 @@ subtest "debounce-ms also gates keyboard activation" => {
     $b.handle-event(key-event(id => NCKEY_ENTER));
     $b.handle-event(key-event(id => NCKEY_SPACE));
     is $count, 1, 'three rapid activations → one emit';
+};
+
+subtest "a disabled button leaves the focus cycle but stays focusable" => {
+    plan 5;
+    # focusable and disabled are separate axes on purpose: disabling a
+    # button must not clobber the thing that says it is a button. If it
+    # did, re-enabling would have to guess.
+    my $vbox = Selkie::Layout::VBox.new(sizing => Sizing.flex);
+    my $b = Selkie::Widget::Button.new(label => 'OK', sizing => Sizing.fixed(1));
+    $vbox.add($b);
+
+    nok $b.disabled, 'not disabled by default';
+    is $vbox.focusable-descendants.List.elems, 1, 'reachable by Tab';
+
+    $b.set-disabled(True);
+    is $vbox.focusable-descendants.List.elems, 0, 'disabled drops out of the cycle';
+    ok $b.focusable, 'but focusable is untouched';
+
+    $b.set-disabled(False);
+    is $vbox.focusable-descendants.List.elems, 1, 're-enabling puts it back';
 };

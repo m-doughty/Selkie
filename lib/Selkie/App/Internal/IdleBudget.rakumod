@@ -34,8 +34,15 @@ sub pick-app-frame-budget(
     Num:D $hot-budget,
     Num:D $user-idle-for,
     Num:D $store-idle-for,
+    Bool:D :$animating = False,
     --> Num:D
 ) is export {
+    # An animation is sampled, not triggered: it needs frames whether or
+    # not anything has happened recently. Bypassing the ladder here (as
+    # opposed to poking the user-activity clock) keeps the tween from
+    # leaving a 30-second hot tail behind it once it finishes.
+    return $hot-budget if $animating;
+
     my Num $user-budget  = app-ladder-tier($user-idle-for, $hot-budget);
     my Num $store-budget = max(
         app-ladder-tier($store-idle-for, $hot-budget),

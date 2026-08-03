@@ -1,0 +1,14 @@
+=== styled-snapshot v1 ===
+--- glyphs ---
+▶   Identity    Behavior 2    Dialogue
+
+    Identity    Behavior 2    Dialogue
+--- styles ---
+AABBBBBBBBBBBBAAAAAAAAAAAAAABBBBBBBBBB
+
+BBBBBBBBBBBBBBAAAAAAAAAAAAAABBBBBBBBBB
+--- legend ---
+.: (default)
+A: fg=#FFFFFF bg=#7AA2F7 styles=BOLD
+B: fg=#8080A0 bg=#1A1A2E
+C: fg=#C0C0C0 bg=#1A1A2E

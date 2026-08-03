@@ -79,9 +79,20 @@ method !widget-attached-to(Selkie::Widget $w, $root --> Bool) {
     False;
 }
 
+# Two ways focus goes stale, both re-homed the same way:
+#
+#   1. The focused widget was detached (container removed, screen
+#      destroyed) — the original reason this guard exists.
+#   2. The focused widget was disabled while it held focus. Nothing
+#      else would evict it: set-disabled runs on the widget, which has
+#      no route back to the App, so keystrokes would keep arriving at
+#      a greyed-out control until the user Tabbed away. first-focusable
+#      already skips disabled subtrees, so the re-home lands somewhere
+#      live.
 method !check-focus-invariant(--> Nil) {
     return unless $!focused.defined;
-    return if self!widget-attached-to($!focused, self!focus-root);
+    return if !$!focused.disabled
+           && self!widget-attached-to($!focused, self!focus-root);
     self!focus-widget(self!first-focusable);
 }
 

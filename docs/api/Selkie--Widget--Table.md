@@ -38,6 +38,19 @@ Navigation
 
 Up / Down / PageUp / PageDown / Home / End move the row cursor; the cursor is always fully visible (the body auto-scrolls). Enter fires `on-activate`. Mouse-wheel scrolls without changing the cursor.
 
+Sizing
+------
+
+The header always takes the first row, so a table shows `body-height` data rows at a time — its plane height less one. To show a fixed set without any scrolling, size it to the rows plus that header:
+
+```raku
+my @rows = load-rows();
+my $table = Selkie::Widget::Table.new(sizing => Sizing.fixed(@rows + 1));
+$table.set-rows(@rows);
+```
+
+Beyond that height the body scrolls and (unless you pass `:!show-scrollbar`) a one-column scrollbar appears on the right, taken out of the width the columns are allocated from.
+
 Sorting
 -------
 
@@ -156,7 +169,7 @@ The list of registered columns in order. Read-only.
 method rows() returns List
 ```
 
-The underlying row data. Read-only.
+The underlying row data. Read-only. Note for anyone editing this class: this accessor shadows `Selkie::Widget.rows`, which is the widget's plane **height**. Any code in here that wants the height must say `self.Selkie::Widget::rows` — `self.rows` is this list.
 
 ### method cursor
 
@@ -287,6 +300,14 @@ method select-index(
 ```
 
 Move the cursor to row `$idx` (clamped to the last row in the current sort view). Emits on `on-row-selected` when the cursor actually moves; idempotent on no-ops. No-op when the table is empty.
+
+### method body-height
+
+```raku
+method body-height() returns UInt
+```
+
+How many data rows fit below the header right now — the plane's height less the one row the header takes, and `0` before the table has a plane. Rows beyond it are reached by scrolling. $table.body-height; # 9 in a 10-row plane Public because it is the number a caller needs to decide how tall to make a table ("show all twelve without scrolling" is `Sizing.fixed(@rows + 1)`), and because it makes the geometry testable without standing up notcurses. Note the `self.Selkie::Widget::rows` below, and not `self.rows`: this class's own `rows` accessor is the row *data* and shadows the role's plane-height accessor. Reading it here made the body exactly one row shorter than the data no matter how tall the plane was — the last row was unreachable, the "does it overflow?" test was `elems ` elems - 1> (always true, so the scrollbar was always drawn and always stole a column from the last flex column), and PageUp/PageDown jumped by the row count rather than a screenful.
 
 ### method effective-row-style
 

@@ -4,7 +4,9 @@ use lib 'lib';
 use Selkie::Widget;
 use Selkie::Container;
 use Selkie::Widget::Border;
+use Selkie::BorderStyle;
 use Selkie::Style;
+use Selkie::Theme;
 
 class TestWidget does Selkie::Widget {
     method render() { self.clear-dirty }
@@ -14,7 +16,7 @@ class TestContainer does Selkie::Container {
     method render() { self!render-children; self.clear-dirty }
 }
 
-plan 15;
+plan 18;
 
 subtest "construction defaults" => {
     plan 3;
@@ -22,6 +24,32 @@ subtest "construction defaults" => {
     nok $b.content.defined, "no content initially";
     is $b.title, '', "empty title";
     nok $b.has-focus, "no focus by default";
+};
+
+subtest "style/title defaults reproduce the pre-0.11 frame" => {
+    plan 8;
+    # Back-compat proof for the glyph-set / title-alignment work: a
+    # default-constructed Border must still describe exactly the frame
+    # it drew before those knobs existed — single-line box, left title
+    # at column 2, space affixes, no bottom title. Anything that moves
+    # here moves every golden in the distro and downstream.
+    my $b = Selkie::Widget::Border.new;
+    is $b.border-style, BorderSingle, "single-line glyph kind";
+    nok $b.border-glyphs.defined, "no glyph-table override";
+    is-deeply
+        ($b.effective-glyphs.top-left, $b.effective-glyphs.top-right,
+         $b.effective-glyphs.bottom-left, $b.effective-glyphs.bottom-right,
+         $b.effective-glyphs.horizontal, $b.effective-glyphs.vertical),
+        ('┌', '┐', '└', '┘', '─', '│'),
+        "the historical glyph table";
+    is $b.title-align, TitleLeft, "titles left-aligned";
+    is $b.bottom-title, '', "no bottom title";
+    is $b.bottom-title-align, TitleLeft, "bottom alignment defaults left";
+    is $b.title-prefix ~ '|' ~ $b.title-suffix, ' | ',
+        "one space either side of the title";
+    is Selkie::Widget::Border.title-column(
+           $b.title-align, 24, ' Settings '),
+        2, "left titles still start at column 2";
 };
 
 subtest "set-content" => {
@@ -168,4 +196,42 @@ subtest "destroy cleans up content" => {
     $b.set-content(TestWidget.new);
     $b.destroy;
     nok $b.content.defined, "content cleared after destroy";
+};
+
+subtest "theme-slot defaults are the back-compat proof" => {
+    plan 6;
+    # The frame is resolved by slot NAME now, so it follows a live theme
+    # swap. These four defaults are what keep that free: 'border' /
+    # 'border-focused' resolve to the very same Style objects the old
+    # direct accessors returned, and an undefined title slot skips the
+    # extra apply-style entirely, so a stock Border makes exactly the
+    # native calls it always did.
+    my $b = Selkie::Widget::Border.new;
+    is $b.style-slot, 'border', "unfocused frame paints from the border slot";
+    is $b.focused-style-slot, 'border-focused', "focused frame from border-focused";
+    nok $b.title-slot.defined, "top title has no slot of its own";
+    nok $b.bottom-title-slot.defined, "nor does the bottom title";
+
+    my $theme = Selkie::Theme.default;
+    ok $theme.slot('border') === $theme.border,
+        "slot('border') is the identical object the accessor returns";
+    ok $theme.slot('border-focused') === $theme.border-focused,
+        "…and so is slot('border-focused')";
+};
+
+subtest "theme slots are addressable, including custom ones" => {
+    plan 4;
+    my $accent = Selkie::Style.new(fg => 0xFF00FF, bold => True);
+    my $theme = Selkie::Theme.default.clone(custom => { 'panel' => $accent });
+    my $b = Selkie::Widget::Border.new(
+        style-slot         => 'panel',
+        focused-style-slot => 'panel',
+        title-slot         => 'modal-title',
+        bottom-title-slot  => 'nonexistent-slot',
+    );
+    ok $theme.slot('panel') === $accent, "an app's custom slot resolves";
+    is $b.style-slot, 'panel', "constructor sets the unfocused slot";
+    is $b.title-slot, 'modal-title', "and the title slot";
+    ok $theme.slot('nonexistent-slot') === $theme.base,
+        "an unknown name falls back to base rather than throwing";
 };
