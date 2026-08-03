@@ -63,6 +63,8 @@ Per-row styling
 
 Pass `row-style` at construction (or call `set-row-style` later) to color rows by their data — status columns, error highlighting, dimmed archive entries. The callback receives the row hash and returns a [Selkie::Style](Selkie--Style.md) to overlay, or `Nil` for the theme default. The override is merged over the row's base style with `Selkie::Style.merge`: override colors win, style flags OR. The cursor row keeps its highlight flags, so a red error row under the cursor stays red and gains the highlight's bold.
 
+**The cursor row's background is the exception**: there, the highlight background (`theme.text-highlight`'s `bg`, or `theme.base`'s when the highlight slot has none) always wins, and a `row-style`'s own background is dropped. Foreground and flags still survive. Otherwise a row style that pins both colours — group headers, banner rows — renders byte-for-byte identically with and without the cursor, and the cursor silently disappears. In the rare case where even that comes out identical (a theme whose highlight background is the row's own background) the theme's `selection` pair takes over for that row. See `effective-row-style`, which is public precisely so this is assertable in tests without a terminal.
+
 EXAMPLES
 ========
 
@@ -153,7 +155,7 @@ SEE ALSO
 
 ### has Callable &.row-style
 
-Optional per-row style callback: `-` %row { Selkie::Style or Nil }>. Called once per visible row at render time with the row hash; a defined result is merged over the row's base style (cursor highlight or theme text) via `Selkie::Style.merge` — override colors win, style flags OR. Return `Nil` for theme defaults.
+Optional per-row style callback: `-` %row { Selkie::Style or Nil }>. Called once per visible row at render time with the row hash; a defined result is merged over the row's base style (cursor highlight or theme text) via `Selkie::Style.merge` — override colors win, style flags OR. Return `Nil` for theme defaults. On the cursor row the background does **not** transfer: the highlight background is authoritative there so the cursor cannot be styled out of existence. See `effective-row-style`.
 
 ### method columns
 
@@ -309,6 +311,16 @@ method body-height() returns UInt
 
 How many data rows fit below the header right now — the plane's height less the one row the header takes, and `0` before the table has a plane. Rows beyond it are reached by scrolling. $table.body-height; # 9 in a 10-row plane Public because it is the number a caller needs to decide how tall to make a table ("show all twelve without scrolling" is `Sizing.fixed(@rows + 1)`), and because it makes the geometry testable without standing up notcurses. Note the `self.Selkie::Widget::rows` below, and not `self.rows`: this class's own `rows` accessor is the row *data* and shadows the role's plane-height accessor. Reading it here made the body exactly one row shorter than the data no matter how tall the plane was — the last row was unreachable, the "does it overflow?" test was `elems ` elems - 1> (always true, so the scrollbar was always drawn and always stole a column from the last flex column), and PageUp/PageDown jumped by the row count rather than a screenful.
 
+### method row-base
+
+```raku
+method row-base(
+    Bool :$cursor = Bool::False
+) returns Selkie::Style
+```
+
+The un-overridden style a row renders with: `theme.text` over `theme.base`'s background for a body row, `theme.text-highlight` (colours **and** flags) over `text-highlight`'s own background for the cursor row — falling back to the base background when the theme gives the highlight slot no background of its own. Non-cursor rows deliberately carry no style flags: only the foreground of `theme.text`, so a theme with a bold `text-highlight` doesn't embolden the whole body.
+
 ### method effective-row-style
 
 ```raku
@@ -318,5 +330,5 @@ method effective-row-style(
 ) returns Selkie::Style
 ```
 
-Resolve the final style for a row: the base (cursor highlight for the cursor row, theme text otherwise, both over the theme base background) merged with the `row-style` callback's result when one is set and returns a defined `Selkie::Style`. Override colors win; style flags OR — an error-red row under the cursor keeps its red foreground and additionally gains the highlight's flags. Public so style resolution is testable without a live notcurses plane.
+Resolve the final style for a row — the cursor row's included, so cursor visibility is decided here rather than in the renderer. A body row is `theme.text` over `theme.base`'s background with the `row-style` callback's result merged over it (override colours win, style flags OR), exactly as `Selkie::Style.merge` does. The **cursor row** resolves in three steps, in this order: =item Its background is the highlight background — `theme.text-highlight`'s own `bg`, or `theme.base`'s when the highlight slot defines none. This is authoritative: a `row-style` that sets a background loses it on the cursor row. Without that rule a row style that pins both colours renders identically with and without the cursor, and the cursor vanishes. =item The row style's **foreground and flags still win** — an error-red row under the cursor keeps its red foreground and additionally gains the highlight's flags. =item If the result would still render identically to the same row uncursored (a theme whose highlight background equals the row's own, say) or would be unreadable (foreground equal to background), the theme's `selection` background takes over as a last resort, and `selection`'s foreground with it when the row's own would vanish against it. `selection` is the palette's "this is the thing you are driving" pair, so escalating to it is the loudest thing a theme has already agreed to. A theme whose `selection` has no background of its own has nothing left to spend, and the row is left as step 2 produced it. Public so style resolution is testable without a live notcurses plane. The `row-style` callback is invoked exactly once per call, whatever the cursor state.
 

@@ -4,12 +4,38 @@ use lib 'lib';
 use Selkie::Widget::Table;
 use Selkie::Sizing;
 use Selkie::Style;
+use Selkie::Theme;
 use Selkie::Event;
 use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 16;
+plan 17;
+
+# A theme shaped like a real app palette: the highlight slot owns a
+# background of its own (the cursor-row colour), there is a raised
+# "surface" background that group-header-ish row styles use, and
+# `selection` is the loud accent pair.
+sub palette-theme(UInt :$highlight-bg = 0x303040, UInt :$selection-bg = 0x8844CC) {
+    Selkie::Theme.new(
+        base              => Selkie::Style.new(fg => 0xC0C0C0, bg => 0x101018),
+        border            => Selkie::Style.new(fg => 0x444444),
+        border-focused    => Selkie::Style.new(fg => 0x00FF00, bold => True),
+        text              => Selkie::Style.new(fg => 0xC0C0C0),
+        text-dim          => Selkie::Style.new(fg => 0x808080),
+        text-highlight    => Selkie::Style.new(fg => 0xFFFFFF, bg => $highlight-bg,
+                                               bold => True),
+        input             => Selkie::Style.new(fg => 0xC0C0C0, bg => 0x202028),
+        input-focused     => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x202028),
+        input-placeholder => Selkie::Style.new(fg => 0x666666, italic => True),
+        scrollbar-track   => Selkie::Style.new(fg => 0x333333),
+        scrollbar-thumb   => Selkie::Style.new(fg => 0x00FF00),
+        divider           => Selkie::Style.new(fg => 0x555555),
+        tab-active        => Selkie::Style.new(fg => 0xFFFFFF, bg => 0x00FF00, bold => True),
+        tab-inactive      => Selkie::Style.new(fg => 0x888888),
+        selection         => Selkie::Style.new(fg => 0x101018, bg => $selection-bg),
+    );
+}
 
 subtest "construction defaults" => {
     plan 3;
@@ -165,7 +191,7 @@ subtest "clear-sort restores insertion order" => {
 };
 
 subtest "per-row style resolution" => {
-    plan 11;
+    plan 12;
     my $t = Selkie::Widget::Table.new;
     $t.add-column(name => 'state', label => 'State');
     my $theme = $t.theme;
@@ -179,6 +205,8 @@ subtest "per-row style resolution" => {
     my $cursor = $t.effective-row-style({state => 'x'}, :is-cursor);
     is $cursor.fg, $theme.text-highlight.fg, "cursor: highlight fg";
     is $cursor.styles, $theme.text-highlight.styles, "cursor: highlight flags";
+    is $cursor.bg, $theme.base.bg,
+        "cursor: base bg when the theme's highlight slot has no bg of its own";
 
     # Callback receives the row hash; a defined result overrides.
     my %seen;
@@ -202,6 +230,72 @@ subtest "per-row style resolution" => {
     # Nil result: back to theme defaults.
     is $t.effective-row-style({state => 'fine'}).fg, $theme.text.fg,
         "Nil result falls back to theme default";
+};
+
+subtest "the cursor row is always visible under a row-style" => {
+    plan 12;
+    # Regression: a row style that pinned BOTH colours and was already
+    # bold (a budget grid's group headers, say) merged over the cursor
+    # base to exactly the style it merged over the body base — the
+    # cursor row rendered byte-for-byte like its neighbours and the
+    # cursor was simply gone. The highlight background is authoritative
+    # on the cursor row now; fg and flags still come from the row style.
+    my $t = Selkie::Widget::Table.new;
+    $t.add-column(name => 'name', label => 'Name');
+    $t.set-theme(palette-theme);
+    my $theme = $t.theme;
+
+    my $header = Selkie::Style.new(fg => 0xFFFFFF, bg => 0x202030, bold => True);
+    my $red    = Selkie::Style.new(fg => 0xFF0000);
+    $t.set-row-style(-> %row {
+        given %row<kind> {
+            when 'header' { $header }
+            when 'error'  { $red }
+            default       { Nil }
+        }
+    });
+
+    my %hdr = kind => 'header', name => 'Bills';
+    my $plain-hdr  = $t.effective-row-style(%hdr);
+    my $cursor-hdr = $t.effective-row-style(%hdr, :is-cursor);
+
+    is $plain-hdr.bg, 0x202030, "off-cursor: the row style's own bg stands";
+    isnt $cursor-hdr.bg, $plain-hdr.bg,
+        "fully-styled bold row differs under the cursor";
+    is $cursor-hdr.bg, $theme.text-highlight.bg,
+        "cursor bg is the highlight bg, not the row style's";
+    is $cursor-hdr.fg, 0xFFFFFF, "cursor keeps the row style's fg";
+    ok $cursor-hdr.bold, "cursor keeps the row style's flags";
+
+    # The documented contract: a red row keeps its red under the cursor.
+    my %err = kind => 'error', name => 'Overdrawn';
+    my $cursor-err = $t.effective-row-style(%err, :is-cursor);
+    is $cursor-err.fg, 0xFF0000, "red row keeps its fg under the cursor";
+    is $cursor-err.bg, $theme.text-highlight.bg,
+        "red row still gets the highlight bg";
+    ok $cursor-err.bold, "red row gains the highlight's bold";
+
+    # Unstyled rows on the same table: cursor bg is the highlight bg too,
+    # so every cursor row in a table wears one colour.
+    is $t.effective-row-style({kind => 'plain', name => 'x'}, :is-cursor).bg,
+        $theme.text-highlight.bg, "unstyled cursor row uses the highlight bg";
+    is $t.effective-row-style({kind => 'plain', name => 'x'}).bg,
+        $theme.base.bg, "unstyled body row keeps the base bg";
+
+    # Last resort: a palette whose highlight bg IS the surface colour
+    # the header row uses (several real palettes collapse those two into
+    # one step) would still render identically — `selection` takes over.
+    my $flat = Selkie::Widget::Table.new;
+    $flat.add-column(name => 'name', label => 'Name');
+    $flat.set-theme(palette-theme(highlight-bg => 0x202030,
+                                  selection-bg => 0x8844CC));
+    $flat.set-row-style(-> %row { %row<kind> eq 'header' ?? $header !! Nil });
+    my $flat-plain  = $flat.effective-row-style(%hdr);
+    my $flat-cursor = $flat.effective-row-style(%hdr, :is-cursor);
+    is $flat-cursor.bg, 0x8844CC,
+        "indistinguishable cursor row escalates to the selection bg";
+    isnt $flat-cursor.bg, $flat-plain.bg,
+        "…which is, finally, different from the uncursored row";
 };
 
 subtest "body-height is the plane's, not the row count's" => {

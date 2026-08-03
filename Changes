@@ -2,6 +2,28 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.11.1  2026-08-03T17:44:49+01:00
+    - Use latest Notcurses::Native to improve multiplexer support
+    - [2026-08-03] Table's cursor row can no longer be styled out of
+      existence. A row-style that pinned both colours and was already
+      bold — a budget grid's group headers, a banner row — merged over
+      the cursor base to exactly the style it merged over the body
+      base, so the cursor row rendered byte-for-byte like its
+      neighbours and the cursor was simply invisible. On the cursor row
+      the highlight background is now authoritative: theme
+      text-highlight's own bg (the base bg when the slot has none)
+      wins over whatever the row style asked for, while the row's
+      foreground and flags still survive — an error-red row under the
+      cursor is still red, still bold, and now visibly under the
+      cursor. Where even that comes out identical (palettes whose
+      highlight background IS the raised-surface colour a header row
+      uses — Catppuccin, Gruvbox, Nord and Solarized all collapse those
+      two steps into one) the theme's `selection` pair takes over for
+      that one row, taking its foreground too if the row's own would
+      vanish against it. effective-row-style stays public and now
+      invokes the row-style callback exactly once per call whatever the
+      cursor state, so all of this is assertable without a terminal.
+
 0.11.0  2026-08-03T11:57:56+01:00
     - [2026-08-02] Two of the framework's own overlays can now fade
       themselves, both strictly opt-in and both off by default:

@@ -85,6 +85,18 @@ C<Selkie::Style.merge>: override colors win, style flags OR. The cursor
 row keeps its highlight flags, so a red error row under the cursor
 stays red and gains the highlight's bold.
 
+B<The cursor row's background is the exception>: there, the highlight
+background (C<theme.text-highlight>'s C<bg>, or C<theme.base>'s when
+the highlight slot has none) always wins, and a C<row-style>'s own
+background is dropped. Foreground and flags still survive. Otherwise a
+row style that pins both colours — group headers, banner rows — renders
+byte-for-byte identically with and without the cursor, and the cursor
+silently disappears. In the rare case where even that comes out
+identical (a theme whose highlight background is the row's own
+background) the theme's C<selection> pair takes over for that row. See
+C<effective-row-style>, which is public precisely so this is assertable
+in tests without a terminal.
+
 =head1 EXAMPLES
 
 =head2 Styling rows by state
@@ -210,7 +222,11 @@ has Bool $.show-scrollbar = True;
     Called once per visible row at render time with the row hash; a
     defined result is merged over the row's base style (cursor
     highlight or theme text) via C<Selkie::Style.merge> — override
-    colors win, style flags OR. Return C<Nil> for theme defaults. )
+    colors win, style flags OR. Return C<Nil> for theme defaults.
+
+    On the cursor row the background does B<not> transfer: the
+    highlight background is authoritative there so the cursor cannot be
+    styled out of existence. See C<effective-row-style>. )
 has &.row-style;
 
 # Sort state
@@ -579,34 +595,104 @@ method !render-header(@widths) {
     }
 }
 
-#|( Resolve the final style for a row: the base (cursor highlight for
-    the cursor row, theme text otherwise, both over the theme base
-    background) merged with the C<row-style> callback's result when one
-    is set and returns a defined C<Selkie::Style>. Override colors win;
-    style flags OR — an error-red row under the cursor keeps its red
-    foreground and additionally gains the highlight's flags. Public so
-    style resolution is testable without a live notcurses plane. )
-method effective-row-style(%row, Bool :$is-cursor = False --> Selkie::Style) {
-    my $src = $is-cursor ?? self.theme.text-highlight !! self.theme.text;
-    # Non-cursor rows historically render with no style flags (only
-    # the fg color of theme.text); keep that so themes with a bold
-    # text-highlight don't suddenly embolden the whole body.
-    my %cursor-flags = $is-cursor
+#|( The un-overridden style a row renders with: C<theme.text> over
+    C<theme.base>'s background for a body row, C<theme.text-highlight>
+    (colours B<and> flags) over C<text-highlight>'s own background for
+    the cursor row — falling back to the base background when the
+    theme gives the highlight slot no background of its own.
+
+    Non-cursor rows deliberately carry no style flags: only the
+    foreground of C<theme.text>, so a theme with a bold
+    C<text-highlight> doesn't embolden the whole body. )
+method !row-base(Bool :$cursor = False --> Selkie::Style) {
+    my $src = $cursor ?? self.theme.text-highlight !! self.theme.text;
+    my %flags = $cursor
         ?? (bold          => $src.bold,
             italic        => $src.italic,
             underline     => $src.underline,
             strikethrough => $src.strikethrough)
         !! ();
-    my $base = Selkie::Style.new(
+    Selkie::Style.new(
         fg => $src.fg,
-        bg => self.theme.base.bg,
-        |%cursor-flags,
+        bg => ($cursor ?? ($src.bg // self.theme.base.bg) !! self.theme.base.bg),
+        |%flags,
     );
+}
+
+# Two styles that produce the same cell: `render-row` only ever spends
+# fg, bg and the style-flag mask, so those three are the whole of what
+# "renders identically" means here. Undefined colours compare equal to
+# each other and to nothing else.
+sub renders-alike(Selkie::Style $a, Selkie::Style $b --> Bool) {
+    ($a.fg // -1) == ($b.fg // -1)
+        && ($a.bg // -1) == ($b.bg // -1)
+        && $a.styles == $b.styles;
+}
+
+#|( Resolve the final style for a row — the cursor row's included, so
+    cursor visibility is decided here rather than in the renderer.
+
+    A body row is C<theme.text> over C<theme.base>'s background with
+    the C<row-style> callback's result merged over it (override colours
+    win, style flags OR), exactly as C<Selkie::Style.merge> does.
+
+    The B<cursor row> resolves in three steps, in this order:
+
+    =item Its background is the highlight background — C<theme.text-highlight>'s own C<bg>, or C<theme.base>'s when the highlight slot defines none. This is authoritative: a C<row-style> that sets a background loses it on the cursor row. Without that rule a row style that pins both colours renders identically with and without the cursor, and the cursor vanishes.
+    =item The row style's B<foreground and flags still win> — an error-red row under the cursor keeps its red foreground and additionally gains the highlight's flags.
+    =item If the result would still render identically to the same row uncursored (a theme whose highlight background equals the row's own, say) or would be unreadable (foreground equal to background), the theme's C<selection> background takes over as a last resort, and C<selection>'s foreground with it when the row's own would vanish against it. C<selection> is the palette's "this is the thing you are driving" pair, so escalating to it is the loudest thing a theme has already agreed to. A theme whose C<selection> has no background of its own has nothing left to spend, and the row is left as step 2 produced it.
+
+    Public so style resolution is testable without a live notcurses
+    plane. The C<row-style> callback is invoked exactly once per call,
+    whatever the cursor state. )
+method effective-row-style(%row, Bool :$is-cursor = False --> Selkie::Style) {
+    my Selkie::Style $override = Selkie::Style;
     with &!row-style {
-        my $override = &!row-style(%row);
-        return $base.merge($override) if $override ~~ Selkie::Style:D;
+        my $result = &!row-style(%row);
+        $override = $result if $result ~~ Selkie::Style:D;
     }
-    $base;
+
+    my $plain = self!row-base;
+    $plain = $plain.merge($override) if $override.defined;
+    return $plain unless $is-cursor;
+
+    my $base = self!row-base(:cursor);
+    my $cursor = $base;
+    if $override.defined {
+        # Like `merge`, except the background does not transfer: the
+        # highlight background is what makes the cursor visible.
+        $cursor = Selkie::Style.new(
+            fg            => $override.fg // $base.fg,
+            bg            => $base.bg,
+            bold          => $override.bold          || $base.bold,
+            italic        => $override.italic        || $base.italic,
+            underline     => $override.underline     || $base.underline,
+            strikethrough => $override.strikethrough || $base.strikethrough,
+            fg-alpha      => $override.fg-alpha // $base.fg-alpha,
+            bg-alpha      => $base.bg-alpha,
+        );
+    }
+
+    my Bool $invisible = renders-alike($cursor, $plain);
+    my Bool $unreadable = $cursor.fg.defined && $cursor.bg.defined
+                          && $cursor.fg == $cursor.bg;
+    return $cursor unless $invisible || $unreadable;
+
+    my $sel = self.theme.selection;
+    return $cursor unless $sel.bg.defined && $sel.bg != ($plain.bg // -1);
+
+    my $fg = $cursor.fg;
+    $fg = ($sel.fg // $base.fg) if !$fg.defined || $fg == $sel.bg;
+    Selkie::Style.new(
+        fg            => $fg,
+        bg            => $sel.bg,
+        bold          => $cursor.bold,
+        italic        => $cursor.italic,
+        underline     => $cursor.underline,
+        strikethrough => $cursor.strikethrough,
+        fg-alpha      => $cursor.fg-alpha,
+        bg-alpha      => $sel.bg-alpha // $cursor.bg-alpha,
+    );
 }
 
 method !render-row(UInt $screen-row, %row, @widths, Bool :$is-cursor) {
