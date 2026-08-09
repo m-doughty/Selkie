@@ -6,6 +6,7 @@ use Selkie::Container;
 use Selkie::Widget::Modal;
 use Selkie::Event;
 use Notcurses::Native::Types;
+use Selkie::App::Internal::ScreenModalLifecycle;
 
 class TestWidget does Selkie::Widget {
     method render() { self.clear-dirty }
@@ -18,7 +19,7 @@ class TestContainer does Selkie::Container {
     }
 }
 
-plan 16;
+plan 21;
 
 subtest "construction defaults" => {
     plan 8;
@@ -178,4 +179,74 @@ subtest "set-content on an unframed modal parents to the modal" => {
     $m.set-content($w);
     ok $w.parent === $m, "content's parent is the modal itself";
     is $m.children.elems, 0, "and nothing was added to the child list";
+};
+
+# ---------------------------------------------------------------------
+# dismissable — the per-modal opt-out for user-initiated dismissal
+# ---------------------------------------------------------------------
+
+subtest "dismissable defaults to True" => {
+    plan 1;
+    my $m = Selkie::Widget::Modal.new;
+    ok $m.dismissable, "unset modals stay dismissable — no behaviour change";
+};
+
+# `!close-modal-via-esc` and `!modal-is-dismissable` are the real logic
+# under test here (Selkie::App::Internal::ScreenModalLifecycle); what a
+# harness has to stub out is the stack-mutation primitives, which in the
+# real role reach through App for theme/store/plane/focus wiring that
+# needs a live terminal (see t/95's and t/97's StubApps for the same
+# constraint). A tiny local array reimplements just enough of
+# `@!modal-stack`'s push/pop/tail contract to drive the real Esc logic
+# honestly.
+my class EscHarness does Selkie::App::Internal::ScreenModalLifecycle {
+    has Selkie::Widget::Modal @.stack;
+
+    method !has-modal(--> Bool) { ?@!stack }
+    method !active-modal() { @!stack ?? @!stack.tail !! Selkie::Widget::Modal }
+    method !close-modal(--> Nil) { @!stack.pop if @!stack }
+
+    method push-modal(Selkie::Widget::Modal $m --> Nil) { @!stack.push($m) }
+    method esc(--> Nil) { self!close-modal-via-esc }
+    method modal-count(--> Int) { @!stack.elems }
+}
+
+subtest "esc closes a default modal" => {
+    plan 2;
+    my $h = EscHarness.new;
+    $h.push-modal(Selkie::Widget::Modal.new);
+    is $h.modal-count, 1, "modal is on the stack before esc";
+    $h.esc;
+    is $h.modal-count, 0, "esc popped the dismissable modal";
+};
+
+subtest "esc does not close a :!dismissable modal" => {
+    plan 2;
+    my $h = EscHarness.new;
+    $h.push-modal(Selkie::Widget::Modal.new(:!dismissable));
+    is $h.modal-count, 1, "modal is on the stack before esc";
+    $h.esc;
+    is $h.modal-count, 1, "esc left the non-dismissable modal in place";
+};
+
+subtest ".close still closes a :!dismissable modal" => {
+    plan 1;
+    my $m = Selkie::Widget::Modal.new(:!dismissable);
+    my $closed = False;
+    $m.on-close.tap: -> $ { $closed = True };
+    $m.close;
+    sleep 0.05;
+    ok $closed, ":!dismissable does not block programmatic close";
+};
+
+subtest "esc closes nothing when the topmost of two stacked modals is :!dismissable" => {
+    plan 3;
+    my $h = EscHarness.new;
+    $h.push-modal(Selkie::Widget::Modal.new);
+    $h.push-modal(Selkie::Widget::Modal.new(:!dismissable));
+    is $h.modal-count, 2, "both modals are stacked";
+    $h.esc;
+    is $h.modal-count, 2, "esc did not touch the non-dismissable topmost modal";
+    $h.esc;
+    is $h.modal-count, 2, "repeated esc still does nothing while it's on top";
 };

@@ -213,6 +213,10 @@ What the modal does with the screen behind it. Defaults to `BackdropOpaque`, whi
 
 When True, a primary mouse click outside the modal's content rectangle dismisses the modal — the framework calls `Selkie::App.close-modal`, restoring the pre-modal focus and revealing whatever was behind. Default False matches the keyboard focus-trap behavior: stray clicks in the dimmed backdrop are ignored. Subclasses override the default by passing `:dismiss-on-click-outside` to their parent constructor — `HelpOverlay` defaults to True (lightweight informational overlay), `ConfirmModal` stays False (a Yes/No decision shouldn't be silently abandoned).
 
+### has Bool $.dismissable
+
+When False, the user cannot dismiss the modal — `Esc` is ignored while it is topmost, and click-outside dismissal is suppressed regardless of `dismiss-on-click-outside` (a modal the user can't Esc out of shouldn't have a stray-click back door either). Programmatic dismissal is untouched: `.close` and `Selkie::App.close-modal` still work, so application code (e.g. a "processing, please wait" modal that only the completion handler may close) can dismiss it on its own terms. Default True matches every modal's historical behaviour.
+
 ### has Bool $.framed
 
 Draw a [Selkie::Widget::Border](Selkie--Widget--Border.md) around the content. Construction time only — the frame is built in `TWEAK` — and False by default, which leaves the modal exactly as it has always rendered.

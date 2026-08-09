@@ -1,0 +1,99 @@
+use Test;
+use lib 'lib';
+
+# `try shell '...'` does NOT make a shell-out best-effort.
+#
+# Proc throws from its `sink` method, and in `try shell '…';` the value
+# of `try` is sunk at STATEMENT level — outside the try. So the exception
+# escapes, from a line whose entire purpose was to be ignorable.
+#
+# Selkie shells out in exactly two places, both of them best-effort
+# termios restores guarded by `'/dev/tty'.IO.e`, and both of them ran
+# inside `Selkie::App`'s TWEAK (i.e. during notcurses_init) or the
+# snapshot harness's teardown. On a host where /dev/tty exists but is not
+# usable — a container, a CI runner, a sandboxed process — the failing
+# `stty` took the whole app's construction down with it.
+#
+# This file pins both halves: the language behaviour that makes the naive
+# form wrong, and the absence of that form from the source.
+
+plan 4;
+
+subtest 'the trap itself' => {
+	plan 2;
+
+	# The naive form: the Proc is sunk by the statement, outside the try.
+	# NB the trailing statement — without one, `try shell` is the block's
+	# own value and the sink moves out past this CATCH as well, which is
+	# the same trap one level up.
+	my $escaped = False;
+	{
+		CATCH { default { $escaped = True } }
+		try shell 'exit 3';
+		$escaped = False;
+	}
+	ok $escaped, '`try shell` alone does NOT catch a failing command';
+
+	# The fix: assign, so there is no sink to throw from.
+	my $survived = False;
+	{
+		CATCH { default { $survived = False } }
+		my $ = try shell 'exit 3';
+		$survived = True;
+	}
+	ok $survived, 'assigning the Proc instead of sinking it does';
+}
+
+# The two call sites, by inspection. There is no way to reach either at
+# runtime without a live notcurses (one is inside App's TWEAK, the other
+# inside the snapshot harness's teardown), so the guard is that the
+# unsafe spelling is not in the source.
+my sub source(Str:D $path --> Str:D) { $path.IO.slurp }
+
+my sub unsafe-lines(Str:D $path --> List) {
+	source($path).lines.grep({
+		# A `try shell` / `try run` whose result is not being assigned.
+		.trim.starts-with('try shell') || .trim.starts-with('try run')
+	}).List;
+}
+
+subtest 'Selkie::App does not sink a best-effort shell-out' => {
+	plan 2;
+	my $path = 'lib/Selkie/App.rakumod';
+	is unsafe-lines($path).elems, 0,
+		'no bare `try shell` — it would take notcurses_init down with it';
+	ok source($path).contains('my $ = try shell'),
+		'the stty call is assigned rather than sunk';
+}
+
+subtest 'the snapshot harness does not either' => {
+	plan 2;
+	my $path = 'lib/Selkie/Test/Snapshot.rakumod';
+	is unsafe-lines($path).elems, 0, 'no bare `try shell`';
+	ok source($path).contains('my $ = try shell'),
+		'the termios restore is assigned rather than sunk';
+}
+
+subtest 'and nowhere else in the library' => {
+	plan 1;
+	# Walk the whole tree rather than a fixed list: the point is that the
+	# idiom does not come back, wherever somebody puts it next.
+	my @found;
+	my sub walk(IO::Path $dir --> Nil) {
+		for $dir.dir -> $entry {
+			if $entry.d {
+				walk($entry);
+			}
+			elsif $entry.extension eq 'rakumod' {
+				@found.push($entry.Str) if unsafe-lines($entry.Str).elems;
+			}
+		}
+		Nil;
+	}
+	walk('lib'.IO);
+
+	is-deeply @found.sort.List, ().List,
+		'no module sinks a Proc it meant to ignore';
+}
+
+# vim: ft=raku

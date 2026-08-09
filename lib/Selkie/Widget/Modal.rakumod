@@ -329,6 +329,17 @@ has BackdropMode $.backdrop = BackdropOpaque;
     decision shouldn't be silently abandoned). )
 has Bool $.dismiss-on-click-outside = False;
 
+#|( When False, the user cannot dismiss the modal — C<Esc> is ignored
+    while it is topmost, and click-outside dismissal is suppressed
+    regardless of C<dismiss-on-click-outside> (a modal the user can't
+    Esc out of shouldn't have a stray-click back door either).
+    Programmatic dismissal is untouched: C<.close> and
+    C<Selkie::App.close-modal> still work, so application code (e.g.
+    a "processing, please wait" modal that only the completion
+    handler may close) can dismiss it on its own terms. Default True
+    matches every modal's historical behaviour. )
+has Bool $.dismissable = True;
+
 #|( Draw a L<Selkie::Widget::Border> around the content. Construction
     time only — the frame is built in C<TWEAK> — and False by default,
     which leaves the modal exactly as it has always rendered. )

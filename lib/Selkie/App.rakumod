@@ -597,7 +597,14 @@ submethod TWEAK() {
         # terminal regardless of where our own stdin points (might
         # be a pipe under prove6 / mi6 / tests). 2>/dev/null
         # swallows any error output.
-        try shell 'stty -ixon -ixoff < /dev/tty 2>/dev/null';
+        #
+        # ASSIGNED, not sunk. `try shell '...'` does NOT protect against
+        # a failing command: Proc throws from its `sink` method, and the
+        # statement-level sink of `try`'s result happens OUTSIDE the try.
+        # A container with no /dev/tty (or one where stty refuses) would
+        # otherwise take notcurses_init's whole TWEAK down with it, from
+        # a line whose entire purpose is to be best-effort.
+        my $ = try shell 'stty -ixon -ixoff < /dev/tty 2>/dev/null';
     }
 
     notcurses_mice_enable($!nc, NCMICE_BUTTON_EVENT +| NCMICE_DRAG_EVENT);
@@ -724,7 +731,7 @@ method !register-focus-handlers() {
 
     self.on-key: 'tab', -> $ { $!store.dispatch('ui/focus-next') };
     self.on-key: 'shift+tab', -> $ { $!store.dispatch('ui/focus-prev') };
-    self.on-key: 'esc', -> $ { self.close-modal if self.has-modal };
+    self.on-key: 'esc', -> $ { self!close-modal-via-esc };
     self.on-key: 'ctrl+q', -> $ { self.quit };
 }
 

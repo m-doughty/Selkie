@@ -52,6 +52,19 @@ method !has-modal(--> Bool) {
     ?@!modal-stack;
 }
 
+# Shared by the global Esc keybind (App.rakumod) and the click-outside
+# check (Dispatch.rakumod) so the two user-dismissal paths can never
+# drift apart on what "dismissable" means. `.can` guards against a
+# hypothetical modal-stack element that predates the attribute (or a
+# test double that doesn't declare it) the same way the neighbouring
+# `dismiss-on-click-outside` check already does; a modal with no
+# opinion is dismissable, matching the attribute's own True default.
+method !modal-is-dismissable(Mu $modal --> Bool) {
+    return True unless $modal.defined;
+    return True unless $modal.can('dismissable');
+    ?$modal.dismissable;
+}
+
 method !set-theme-on-screens(Selkie::Theme:D $theme --> Nil) {
     for $!screen-manager.screen-names -> $name {
         my $root = $!screen-manager.screen($name);
@@ -135,6 +148,17 @@ method !show-modal(Selkie::Widget::Modal $modal --> Nil) {
 method !maybe-fade-backdrop(Selkie::Widget::Modal:D $modal --> Mu) {
     return Nil unless self.animate-backdrop;
     $modal.fade-backdrop-in(self!tween-group);
+}
+
+#|( Esc-driven dismissal: a no-op unless a modal is open and that
+    modal's C<dismissable> attribute allows it, so a modal built with
+    C<:!dismissable> can only ever be closed programmatically (its own
+    C<.close>, or C<Selkie::App.close-modal> called by application
+    code). )
+method !close-modal-via-esc(--> Nil) {
+    return unless self!has-modal;
+    return unless self!modal-is-dismissable(self!active-modal);
+    self!close-modal;
 }
 
 method !close-modal(--> Nil) {

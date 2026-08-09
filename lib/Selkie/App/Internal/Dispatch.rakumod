@@ -184,6 +184,7 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
         unless $in-modal {
             if $modal.can('dismiss-on-click-outside')
                && $modal.dismiss-on-click-outside
+               && self!modal-is-dismissable($modal)
                && $is-button
                && $ev.input-type == NCTYPE_PRESS {
                 self.close-modal;

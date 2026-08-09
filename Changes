@@ -2,6 +2,25 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.12.0  2026-08-09T20:21:10+01:00
+    - `try shell '...'` no longer takes an app's construction down with
+      it. Proc throws from its `sink` method, and the statement-level
+      sink of `try`'s result happens OUTSIDE the try — so the
+      best-effort `stty -ixon` call in Selkie::App's TWEAK (and the
+      matching termios restore in Selkie::Test::Snapshot) propagated on
+      any host where /dev/tty exists but is not usable, killing
+      notcurses_init from a line whose whole purpose was to be
+      ignorable. Both now assign the Proc rather than sinking it, and
+      t/98-best-effort-shell pins the idiom out of the library.
+    - Modals gained a per-instance C<dismissable> flag (default True).
+      Building one with C<:!dismissable> makes it fully user-undismissable:
+      the global Esc keybind ignores it while it's topmost, and
+      click-outside dismissal (C<dismiss-on-click-outside>) is suppressed
+      too, regardless of its own setting. Programmatic dismissal —
+      C<Modal.close> and C<Selkie::App.close-modal> — is untouched, so a
+      "processing, please wait" modal can still close itself when its own
+      work finishes.
+
 0.11.1  2026-08-03T17:44:49+01:00
     - Use latest Notcurses::Native to improve multiplexer support
     - [2026-08-03] Table's cursor row can no longer be styled out of

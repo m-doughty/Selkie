@@ -348,7 +348,9 @@ END {
     # notcurses_stop missed anything or didn't run (init failed
     # before $nc-shared was assigned). Best-effort — errors swallowed.
     if $saved-tty-state && '/dev/tty'.IO.e {
-        try shell "stty '$saved-tty-state' < /dev/tty 2>/dev/null";
+        # Assigned rather than sunk — see Selkie::App's TWEAK for why
+        # `try shell` alone does not catch a failing command.
+        my $ = try shell "stty '$saved-tty-state' < /dev/tty 2>/dev/null";
     }
 }
 
