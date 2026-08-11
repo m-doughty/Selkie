@@ -116,9 +116,18 @@ use Selkie::Store;
             app  => { count => 0, user => { name => 'Alice' } },
             flag => True,
         });
+
+    For a typed store (see "TYPED STORE" in L<Selkie::Store>), pass
+    C<:state-class> or C<:initial-state> through:
+
+        my $store = mock-store(state-class => MyApp::Db);
+        my $store = mock-store(initial-state => MyApp::Db.new(count => 3));
+
+    C<:state> works there too — it seeds via C<assoc-in>, so the keys
+    must name schema slots.
 )
-sub mock-store(:%state --> Selkie::Store) is export {
-    my $s = Selkie::Store.new;
+sub mock-store(:%state, :$state-class, :$initial-state --> Selkie::Store) is export {
+    my $s = Selkie::Store.new(:$state-class, :$initial-state);
     seed-state($s, %state) if %state;
     $s;
 }

@@ -111,6 +111,7 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::App::Internal::TerminalReport](Selkie--App--Internal--TerminalReport.md)
 - [Selkie::BorderStyle](Selkie--BorderStyle.md)
 - [Selkie::Gradient](Selkie--Gradient.md)
+- [Selkie::Store::Schema](Selkie--Store--Schema.md)
 - [Selkie::Tween](Selkie--Tween.md)
 - [Selkie::Widget::GradientFill](Selkie--Widget--GradientFill.md)
 - [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md)

@@ -2,6 +2,55 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.13.0  2026-08-11T16:20:49+01:00
+    - [2026-08-11] The typed store. Selkie::Store::Schema is a base
+      class for declaring an app's state tree as typed, immutable
+      value classes; Selkie::Store.new(:state-class(MyApp::Db)) (or
+      :initial-state with a pre-built root) swaps the bare state Hash
+      for a schema instance. Opt-in and additive: with neither
+      argument every store code path is exactly what it was, and the
+      Hash store remains first-class forever, not a deprecation
+      target. On a typed store the existing db / db-replace /
+      db-delete effects keep their shapes but validate keys, paths,
+      and slot types against the schema at dispatch time; failures
+      route through the existing __effect-error isolation, whose
+      payload gains an additive `event` key (both stores) naming the
+      dispatch that produced the failing effect. The new db-update
+      effect ({ fn => &fn }) is the typed workhorse: fn receives the
+      root schema instance and returns a patched clone built with the
+      schema's write methods — with (plus with-<slot> FALLBACK
+      sugar), merge, set-at, deleted-at — all of which return `self`
+      on writes that change nothing. Because clones share unchanged
+      branches, the store diffs old vs new root by identity
+      (Schema.changed-paths) and marks exactly the changed paths
+      dirty, so push subscriptions keep their precision without any
+      signature change; schema instances compare by .WHICH in the
+      subscription digest, which the no-op-returns-self rule makes
+      exact. Collection slots (@./%.) are the one nuance: Mu.clone
+      gives clones fresh @/% containers, so those slots compare by
+      one-level element identity instead — an equal-element write is
+      a no-op, and large collections are documented as better held in
+      a $-slot List replaced wholesale. Reads: the new Store.state
+      returns the schema root (typed accessors) on typed stores and
+      the state Hash on untyped ones; get-in walks slots as path
+      segments and keeps its missing-step-reads-as-Nil contract;
+      .db dies on a typed store with a pointer to .state. assoc-in
+      translates to schema writes (no auto-vivified slots — unknown
+      slots die; plain-Hash slots keep classic Hash semantics inside
+      their region, deep-merging and auto-vivifying on copied
+      hashes). db-update works on the untyped store too (fn gets the
+      Hash, the root is marked dirty bluntly, the digest gate still
+      stops no-op fires). The framework's own focus state lives in
+      the required `ui` slot — every root schema declares
+      `has Selkie::Store::Schema::UI $.ui .= new;` (subclassable for
+      app ui state) and Store.new fails fast with that exact line
+      when it's missing. Selkie::Test::Store.mock-store passes
+      :state-class / :initial-state through. New
+      examples/typed-counter.raku mirrors counter.raku on the typed
+      store; t/100-store-schema pins the Schema value semantics and
+      t/101-store-schema-integration pins the store integration,
+      including the ui/focus* handler flows against a schema root.
+
 0.12.1  2026-08-11T10:53:32+01:00
     - Input dispatch no longer types fragmented terminal capability
       replies into the focused widget. A terminal answers DA1/DA2, CPR,

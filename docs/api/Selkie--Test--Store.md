@@ -102,11 +102,13 @@ SEE ALSO
 
 ```raku
 sub mock-store(
-    :%state
+    :%state,
+    :$state-class,
+    :$initial-state
 ) returns Selkie::Store
 ```
 
-Create a fresh store, optionally pre-populated with nested state. The `:state` hash is deep-merged into the store's `db` in one shot — nested hashes become nested paths. my $store = mock-store(state => { app => { count => 0, user => { name => 'Alice' } }, flag => True, });
+Create a fresh store, optionally pre-populated with nested state. The `:state` hash is deep-merged into the store's `db` in one shot — nested hashes become nested paths. my $store = mock-store(state => { app => { count => 0, user => { name => 'Alice' } }, flag => True, }); For a typed store (see "TYPED STORE" in [Selkie::Store](Selkie--Store.md)), pass `:state-class` or `:initial-state` through: my $store = mock-store(state-class => MyApp::Db); my $store = mock-store(initial-state => MyApp::Db.new(count => 3)); `:state` works there too — it seeds via `assoc-in`, so the keys must name schema slots.
 
 ### sub dispatch-and-tick
 

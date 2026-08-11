@@ -6,7 +6,7 @@
   "build-depends": [
   ],
   "depends": [
-    "Notcurses::Native:ver<0.4.1+>:auth<zef:apogee>"
+    "Notcurses::Native:ver<0.4.3+>:auth<zef:apogee>"
   ],
   "description": "High-level TUI framework built on Notcurses",
   "license": "Artistic-2.0",
@@ -44,6 +44,8 @@
     "Selkie::ScreenManager": "lib/Selkie/ScreenManager.rakumod",
     "Selkie::Sizing": "lib/Selkie/Sizing.rakumod",
     "Selkie::Store": "lib/Selkie/Store.rakumod",
+    "Selkie::Store::Schema": "lib/Selkie/Store/Schema.rakumod",
+    "Selkie::Store::Schema::UI": "lib/Selkie/Store/Schema.rakumod",
     "Selkie::Style": "lib/Selkie/Style.rakumod",
     "Selkie::Test::Focus": "lib/Selkie/Test/Focus.rakumod",
     "Selkie::Test::Keys": "lib/Selkie/Test/Keys.rakumod",
@@ -109,5 +111,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.12.1"
+  "version": "0.13.0"
 }

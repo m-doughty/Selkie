@@ -203,6 +203,7 @@ use Selkie::Widget::TabBar;
 use Selkie::Widget::CommandPalette;
 use Selkie::Widget::Table;
 use Selkie::Store;
+use Selkie::Store::Schema;
 use Selkie::Widget::Toast;
 use Selkie::Widget::FileBrowser;
 use Selkie::Widget::HelpOverlay;

@@ -46,8 +46,9 @@ one centralized state atom with a one-way data flow:
 
 Handlers are B<pure functions>. Given a store and event payload, they
 return a list of effects. Effects are where side effects live — built-in
-ones (C<db>, C<db-replace>, C<db-delete>, C<dispatch>, C<async>) cover
-most needs; you can register your own with C<register-fx>.
+ones (C<db>, C<db-replace>, C<db-delete>, C<db-update>, C<dispatch>,
+C<async>) cover most needs; you can register your own with
+C<register-fx>.
 
 =head2 Why?
 
@@ -212,6 +213,8 @@ pairs.
 
 =item C<< db-delete => { path => <ui image-gen> } >> — delete the key at C<path>. Missing paths are ignored. Use this to represent absence rather than storing a sentinel such as C<Nil>.
 
+=item C<< db-update => { fn => &fn } >> — transform the whole state with a pure function: C<&fn> receives the current state and returns the new state. On a typed store (see TYPED STORE below) this is the primary write effect — C<&fn> takes the root schema instance and returns a patched clone, and only the actually-changed paths notify subscribers. On the untyped store C<&fn> takes the state Hash, must return an Associative, and the whole tree is marked dirty (the digest gate still stops no-op subscriber fires).
+
 =item C<< dispatch => { event => 'name', ...payload } >> — enqueue another event. Processed in the same tick.
 
 =item C<< async => { work => &fn, on-success => 'name', on-failure => 'name' } >> — run C<&fn> on a worker thread. On return, dispatch C<on-success> with a C<result> payload. On throw, dispatch C<on-failure> with an C<error> payload.
@@ -246,6 +249,12 @@ subtree exactly.
 as C<db-replace>. Missing paths are ignored. Existing target keys are
 deleted.
 
+=item C<db-update>: requires C<fn>, a Callable called with the current
+state and returning the new state. On a typed store the return must be
+an instance of the store's state-class; on the untyped store it must
+be C<Associative>. A wrong-shaped return dies and routes through
+C<__effect-error> like any other effect failure.
+
 =item C<dispatch>: requires C<event>. All other keys are forwarded as
 the payload for that queued event.
 
@@ -261,6 +270,11 @@ already C<__effect-error>. Its payload is:
 
 =item C<effect-name> — the effect name, or C<event-handler[$event]> for
 an event-handler exception
+
+=item C<event> — the event whose handler produced the failing effect
+(or whose handler threw), so a validation failure names the dispatch
+that caused it; empty string when the effect ran outside an event
+context
 
 =item C<error> — the exception message
 
@@ -414,10 +428,79 @@ flag is removed. Drop the flag — the safe behaviour is now the
 default. Pass C<:identity-check-only> at any call site whose value is
 replaced wholesale and that fires on a hot path.
 
+=head1 TYPED STORE
+
+The state tree is an untyped Hash by default — and stays that way
+forever; the typed store is opt-in per store, not a migration target.
+Passing a L<Selkie::Store::Schema> subclass at construction swaps the
+Hash for a typed, immutable schema tree:
+
+=begin code :lang<raku>
+
+class MyApp::Db is Selkie::Store::Schema {
+    has Selkie::Store::Schema::UI $.ui .= new;   # required framework slot
+    has Str $.user-name = '';
+    has     %.prefs;
+}
+
+my $store = Selkie::Store.new(state-class => MyApp::Db);
+# or, with a pre-built root (tests, restored sessions):
+my $store2 = Selkie::Store.new(initial-state => MyApp::Db.new(user-name => 'Kai'));
+
+=end code
+
+What changes, and what doesn't:
+
+=item B<Same effects, now validated.> Handlers keep returning C<db> /
+  C<db-replace> / C<db-delete> effects with the same shapes; keys and
+  paths are validated against the schema's slots at dispatch time,
+  and values are type-checked by the slot's constraint. A typo'd key
+  or wrong-typed value routes through C<__effect-error> — with the
+  offending C<event> named in the payload — instead of silently
+  malforming the tree.
+
+=item B<C<db-update> is the typed workhorse.> C<< db-update => { fn
+  => -> MyApp::Db $s { $s.with(user-name => 'Kai') } } >> transforms
+  the root through the schema's clone-with methods. Because clones
+  share unchanged branches, the store diffs old vs new root by
+  identity and notifies exactly the changed paths.
+
+=item B<Reads: C<.state> or C<get-in>.> C<.state> returns the root
+  schema instance (typed accessors: C<$store.state.user-name>);
+  C<get-in> keeps working with slot names as path segments and keeps
+  its "missing step reads as Nil" contract. C<.db> dies on a typed
+  store — there is no state Hash to hand out.
+
+=item B<Subscriptions are unchanged.> Path subscriptions address
+  slots the way they addressed Hash keys; computed subscriptions can
+  use typed accessors in their compute blocks. No signature changed.
+  Schema instances compare by identity in the digest (see "Equality
+  semantics") — exact, because no-op writes return the identical
+  instance.
+
+=item B<Plain-Hash slots stay untyped territory.> A C<%.>-slot keeps
+  classic Hash semantics (deep-merge, auto-vivify, C<:delete>) inside
+  that region — handy for incremental migration.
+
+=item B<The C<ui> slot is required.> The framework's focus state
+  lives at C<ui.focused-widget> / C<ui.focus-action>; the root schema
+  must carry a defined L<Selkie::Store::Schema::UI> (or subclass) as
+  C<ui>, and construction dies with the exact line to add if it
+  doesn't.
+
+When to use which: a 200-line tool with a handful of state keys loses
+nothing to the Hash store; define a schema when the state tree is big
+enough that a typo'd path or a wrong-shaped write costs real
+debugging time — the schema converts those from silent corruption
+into loud dispatch-time errors. Full slot/write semantics live in
+L<Selkie::Store::Schema>'s Pod.
+
 =head1 SEE ALSO
 
 =item L<Selkie::Widget> — widgets receive subscriptions and dispatch events
 =item L<Selkie::App> — registers C<ui/focus>, C<ui/focus-next>, C<ui/focus-prev> handlers by default
+=item L<Selkie::Store::Schema> — the typed state tree: slots, immutable writes, diffing
+=item L<Selkie::Test::Store> — C<mock-store> accepts C<:state-class> / C<:initial-state>
 
 =end pod
 
@@ -425,8 +508,23 @@ unit class Selkie::Store;
 
 use Selkie::Widget;
 use Selkie::Trace;
+use Selkie::Store::Schema;
 
 has %!db;
+
+# --- Typed store (opt-in) ------------------------------------------
+#
+# When constructed with :state-class (a Selkie::Store::Schema
+# subclass) or :initial-state (a Schema instance), state lives in
+# $!schema-state instead of %!db, and every write path branches to
+# the schema's immutable write methods (with / merge / set-at /
+# deleted-at). Dirty paths come from the identity diff of old vs new
+# root (Schema.changed-paths), feeding the same push-subscription
+# machinery as the untyped store. With neither argument, nothing
+# below is touched and every code path is identical to the untyped
+# store. See "TYPED STORE" in the Pod.
+has $.state-class;
+has $!schema-state;
 # Dispatch is callable from any thread — the async fx fires its
 # on-success / on-failure dispatches from the worker, and apps push
 # progress events from their own `start {}` pipelines. The queue is
@@ -546,7 +644,27 @@ method !fmt-value($v --> Str) {
     '<unprintable>';
 }
 
-submethod TWEAK() {
+submethod TWEAK(:$initial-state) {
+    # Typed-store opt-in (see "TYPED STORE" in the Pod). Both spellings
+    # land in $!schema-state; :initial-state wins on the instance and
+    # back-fills $.state-class from its type.
+    if $initial-state.defined {
+        die "Store :initial-state must be a defined Selkie::Store::Schema instance, got {$initial-state.^name}"
+            unless $initial-state ~~ Selkie::Store::Schema:D;
+        if $!state-class ~~ Selkie::Store::Schema {
+            die "Store :initial-state ({$initial-state.^name}) is not an instance of :state-class ({$!state-class.^name})"
+                unless $initial-state ~~ $!state-class;
+        }
+        $!schema-state = $initial-state;
+        $!state-class  = $initial-state.WHAT;
+    }
+    elsif $!state-class ~~ Selkie::Store::Schema {
+        die "Store :state-class must be the schema CLASS (a type object), not an instance — pass :initial-state for a pre-built root"
+            if $!state-class.defined;
+        $!schema-state = $!state-class.new;
+    }
+    self!validate-schema-root if $!schema-state.defined;
+
     self.register-fx('db', -> $store, %params {
         $store!deep-merge(%params);
     });
@@ -561,6 +679,12 @@ submethod TWEAK() {
 
     self.register-fx('db-delete', -> $store, %params {
         $store!delete-in($store!effect-path(%params, 'db-delete'));
+    });
+
+    self.register-fx('db-update', -> $store, %params {
+        die "db-update fx requires :fn (a Callable taking the current state and returning the new state)"
+            unless %params<fn> ~~ Callable;
+        $store!apply-db-update(%params<fn>);
     });
 
     self.register-fx('dispatch', -> $store, %params {
@@ -620,8 +744,20 @@ submethod TWEAK() {
 
 # --- State access ---
 
-#| Access the raw state Hash. Read-only in practice — mutate via dispatch.
-method db(--> Hash) { %!db }
+#|( Access the raw state Hash. Read-only in practice — mutate via
+    dispatch. On a typed store there is no state Hash; this dies with
+    a pointer to C<state>. )
+method db(--> Hash) {
+    die "This store holds typed schema state ({$!schema-state.^name}) — read it via .state (typed accessors) or get-in, not .db"
+        if $!schema-state.defined;
+    %!db
+}
+
+#|( The current state: the root schema instance on a typed store, the
+    state Hash otherwise. The uniform read entry point — C<.state>
+    works on both store kinds where C<.db> is Hash-only. Read-only in
+    practice — mutate via dispatch. )
+method state() { $!schema-state // %!db }
 
 #|( Deep-read a value at a path. Returns C<Nil> if any step in the path
     is missing or not a Hash. Useful in handlers and subscription
@@ -630,11 +766,35 @@ method db(--> Hash) { %!db }
         my $name = $store.get-in('app', 'user', 'name');   # may be Nil
     )
 method get-in(*@path) {
+    return self!schema-get-in(@path) if $!schema-state.defined;
     my $current = %!db;
     for @path -> $key {
         return Nil unless $current ~~ Associative;
         return Nil unless $current{$key}:exists;
         $current = $current{$key};
+    }
+    $current<>;
+}
+
+# get-in against the schema tree: schema nodes resolve segments as
+# slots (unknown slot → Nil, keeping get-in's documented Hash-parity
+# "missing step reads as Nil" contract — the STRICT read path is the
+# schema's own accessors via .state); plain-Hash regions resolve as
+# keys exactly like the untyped store.
+method !schema-get-in(@path) {
+    my $current = $!schema-state;
+    for @path -> $key {
+        if $current ~~ Selkie::Store::Schema {
+            return Nil unless $current.has-slot($key.Str);
+            $current = $current.slot-value($key.Str);
+        }
+        elsif $current ~~ Associative {
+            return Nil unless $current{$key}:exists;
+            $current = $current{$key};
+        }
+        else {
+            return Nil;
+        }
     }
     $current<>;
 }
@@ -649,6 +809,10 @@ method get-in(*@path) {
     )
 method assoc-in(*@path, :$value!) {
     die "Path must not be empty" unless @path;
+    if $!schema-state.defined {
+        self!swap-schema-state($!schema-state.set-at(@path.List, $value));
+        return;
+    }
     my $target = %!db;
     for @path[0 ..^ @path.end] -> $key {
         $target{$key} = {} unless $target{$key} ~~ Associative;
@@ -1094,6 +1258,7 @@ method !process-queue(--> Bool) {
                             unless $event eq '__effect-error' {
                                 self.dispatch('__effect-error',
                                     effect-name => "event-handler[$event]",
+                                    event       => $event,
                                     error       => .message,
                                     exception   => $_,
                                     backtrace   => .backtrace.full.Str,
@@ -1171,6 +1336,7 @@ method !run-effect(Str:D $fx-name, $fx-params, Str :$event) {
                 unless $fx-name eq '__effect-error' {
                     self.dispatch('__effect-error',
                         effect-name => $fx-name,
+                        event       => ($event // ''),
                         error       => .message,
                         exception   => $_,
                         backtrace   => .backtrace.full.Str,
@@ -1380,6 +1546,10 @@ method !sub-changed(%sub, $current --> Bool) {
 }
 
 method !deep-merge(%updates) {
+    if $!schema-state.defined {
+        self!swap-schema-state($!schema-state.merge(%updates));
+        return;
+    }
     self!merge-into(%!db, %updates, ());
 }
 
@@ -1392,6 +1562,10 @@ method !effect-path(%params, Str:D $fx-name --> List) {
 }
 
 method !replace-in(@path, $value) {
+    if $!schema-state.defined {
+        self!swap-schema-state($!schema-state.set-at(@path, $value));
+        return;
+    }
     my $target = %!db;
     for @path[0 ..^ @path.end] -> $key {
         $target{$key} = {} unless $target{$key} ~~ Associative;
@@ -1402,6 +1576,10 @@ method !replace-in(@path, $value) {
 }
 
 method !delete-in(@path) {
+    if $!schema-state.defined {
+        self!swap-schema-state($!schema-state.deleted-at(@path));
+        return;
+    }
     my $target = %!db;
     for @path[0 ..^ @path.end] -> $key {
         return unless $target ~~ Associative;
@@ -1433,6 +1611,52 @@ method !merge-into(%target, %source, @path-so-far) {
 
 method !mark-path-dirty(@path) {
     @!dirty-paths.push: @path.List;
+}
+
+# --- Typed store internals -----------------------------------------
+
+# Root-schema contract check at construction: the framework's focus
+# machinery writes ui.focused-widget / ui.focus-action, so a typed
+# store without a conforming `ui` slot would fail at first Tab press
+# instead of at Store.new. Fail early, with the line to add.
+method !validate-schema-root() {
+    my $root = $!schema-state;
+    unless $root.has-slot('ui')
+        && $root.slot-value('ui') ~~ Selkie::Store::Schema::UI:D {
+        die "The root schema {$root.^name} must declare a defined 'ui' slot holding a Selkie::Store::Schema::UI (or subclass) instance — the framework's focus state lives there. Add:\n"
+          ~ "    has Selkie::Store::Schema::UI \$.ui .= new;";
+    }
+}
+
+# The single write sink for the typed store: every schema write path
+# (deep-merge, replace, delete, assoc-in, db-update) produces a new
+# root and lands here. Identity-equal root means a no-op write —
+# nothing marked, no subscriber ever fires. Otherwise the identity
+# diff yields exactly the changed paths for the push-sub flush.
+method !swap-schema-state($new) {
+    my $old = $!schema-state;
+    return if $new === $old;
+    $!schema-state = $new;
+    self!mark-path-dirty($_) for $new.changed-paths($old);
+}
+
+method !apply-db-update(&fn) {
+    if $!schema-state.defined {
+        my $new = fn($!schema-state);
+        die "db-update fn must return a {$!state-class.^name} instance, got {$new.^name}"
+            unless $new ~~ Selkie::Store::Schema:D && $new ~~ $!state-class;
+        self!swap-schema-state($new);
+        return;
+    }
+    my $new = fn(%!db);
+    die "db-update fn must return an Associative state, got {$new.^name}"
+        unless $new ~~ Associative;
+    %!db = %$new unless $new === %!db;
+    # Root-path dirty: the push-sub flush's prefix matching notifies
+    # every path subscription, and the digest gate stops the no-op
+    # fires. Blunt by design on the untyped store — the schema store
+    # gets precise diffs from !swap-schema-state instead.
+    self!mark-path-dirty(().List);
 }
 
 # --- Async effect tracking ---

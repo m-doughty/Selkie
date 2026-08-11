@@ -42,7 +42,7 @@ Selkie's store is inspired by [re-frame](https://github.com/day8/re-frame) — o
     state       → subscriptions notify widgets
     widgets     → re-render
 
-Handlers are **pure functions**. Given a store and event payload, they return a list of effects. Effects are where side effects live — built-in ones (`db`, `db-replace`, `db-delete`, `dispatch`, `async`) cover most needs; you can register your own with `register-fx`.
+Handlers are **pure functions**. Given a store and event payload, they return a list of effects. Effects are where side effects live — built-in ones (`db`, `db-replace`, `db-delete`, `db-update`, `dispatch`, `async`) cover most needs; you can register your own with `register-fx`.
 
 Why?
 ----
@@ -189,6 +189,8 @@ Built-in effects
 
   * `db-delete => { path => <ui image-gen> } ` — delete the key at `path`. Missing paths are ignored. Use this to represent absence rather than storing a sentinel such as `Nil`.
 
+  * `db-update => { fn => &fn } ` — transform the whole state with a pure function: `&fn` receives the current state and returns the new state. On a typed store (see TYPED STORE below) this is the primary write effect — `&fn` takes the root schema instance and returns a patched clone, and only the actually-changed paths notify subscribers. On the untyped store `&fn` takes the state Hash, must return an Associative, and the whole tree is marked dirty (the digest gate still stops no-op subscriber fires).
+
   * `dispatch => { event => 'name', ...payload } ` — enqueue another event. Processed in the same tick.
 
   * `async => { work => &fn, on-success => 'name', on-failure => 'name' } ` — run `&fn` on a worker thread. On return, dispatch `on-success` with a `result` payload. On throw, dispatch `on-failure` with an `error` payload.
@@ -208,6 +210,8 @@ Built-in effect payloads:
 
   * `db-delete`: requires non-empty `path`, with the same path shape as `db-replace`. Missing paths are ignored. Existing target keys are deleted.
 
+  * `db-update`: requires `fn`, a Callable called with the current state and returning the new state. On a typed store the return must be an instance of the store's state-class; on the untyped store it must be `Associative`. A wrong-shaped return dies and routes through `__effect-error` like any other effect failure.
+
   * `dispatch`: requires `event`. All other keys are forwarded as the payload for that queued event.
 
   * `async`: requires `work`, a Callable run on a worker thread. `on-success` is optional; when present it receives a payload with `result`. `on-failure` is optional; when present it receives a payload with `error` (a Str), `exception` (the original exception object), and `backtrace` (a Str).
@@ -215,6 +219,8 @@ Built-in effect payloads:
 Effect handler exceptions and event handler exceptions do not escape the dispatch loop. They enqueue `__effect-error` unless the failing event is already `__effect-error`. Its payload is:
 
   * `effect-name` — the effect name, or `event-handler[$event]` for an event-handler exception
+
+  * `event` — the event whose handler produced the failing effect (or whose handler threw), so a validation failure names the dispatch that caused it; empty string when the effect ran outside an event context
 
   * `error` — the exception message
 
@@ -299,12 +305,49 @@ The flag exists on `subscribe`, `subscribe-path-callback`, `subscribe-computed`,
 
 **Migration from pre-0.8.0 Selkie**: the old `:deep-equality-check` flag is removed. Drop the flag — the safe behaviour is now the default. Pass `:identity-check-only` at any call site whose value is replaced wholesale and that fires on a hot path.
 
+TYPED STORE
+===========
+
+The state tree is an untyped Hash by default — and stays that way forever; the typed store is opt-in per store, not a migration target. Passing a [Selkie::Store::Schema](Selkie--Store--Schema.md) subclass at construction swaps the Hash for a typed, immutable schema tree:
+
+```raku
+class MyApp::Db is Selkie::Store::Schema {
+    has Selkie::Store::Schema::UI $.ui .= new;   # required framework slot
+    has Str $.user-name = '';
+    has     %.prefs;
+}
+
+my $store = Selkie::Store.new(state-class => MyApp::Db);
+# or, with a pre-built root (tests, restored sessions):
+my $store2 = Selkie::Store.new(initial-state => MyApp::Db.new(user-name => 'Kai'));
+```
+
+What changes, and what doesn't:
+
+  * **Same effects, now validated.** Handlers keep returning `db` / `db-replace` / `db-delete` effects with the same shapes; keys and paths are validated against the schema's slots at dispatch time, and values are type-checked by the slot's constraint. A typo'd key or wrong-typed value routes through `__effect-error` — with the offending `event` named in the payload — instead of silently malforming the tree.
+
+  * **`db-update` is the typed workhorse.** `db-update => { fn => -> MyApp::Db $s { $s.with(user-name => 'Kai') } } ` transforms the root through the schema's clone-with methods. Because clones share unchanged branches, the store diffs old vs new root by identity and notifies exactly the changed paths.
+
+  * **Reads: `.state` or `get-in`.** `.state` returns the root schema instance (typed accessors: `$store.state.user-name`); `get-in` keeps working with slot names as path segments and keeps its "missing step reads as Nil" contract. `.db` dies on a typed store — there is no state Hash to hand out.
+
+  * **Subscriptions are unchanged.** Path subscriptions address slots the way they addressed Hash keys; computed subscriptions can use typed accessors in their compute blocks. No signature changed. Schema instances compare by identity in the digest (see "Equality semantics") — exact, because no-op writes return the identical instance.
+
+  * **Plain-Hash slots stay untyped territory.** A `%.`-slot keeps classic Hash semantics (deep-merge, auto-vivify, `:delete`) inside that region — handy for incremental migration.
+
+  * **The `ui` slot is required.** The framework's focus state lives at `ui.focused-widget` / `ui.focus-action`; the root schema must carry a defined [Selkie::Store::Schema::UI](Selkie--Store--Schema--UI.md) (or subclass) as `ui`, and construction dies with the exact line to add if it doesn't.
+
+When to use which: a 200-line tool with a handful of state keys loses nothing to the Hash store; define a schema when the state tree is big enough that a typo'd path or a wrong-shaped write costs real debugging time — the schema converts those from silent corruption into loud dispatch-time errors. Full slot/write semantics live in [Selkie::Store::Schema](Selkie--Store--Schema.md)'s Pod.
+
 SEE ALSO
 ========
 
   * [Selkie::Widget](Selkie--Widget.md) — widgets receive subscriptions and dispatch events
 
   * [Selkie::App](Selkie--App.md) — registers `ui/focus`, `ui/focus-next`, `ui/focus-prev` handlers by default
+
+  * [Selkie::Store::Schema](Selkie--Store--Schema.md) — the typed state tree: slots, immutable writes, diffing
+
+  * [Selkie::Test::Store](Selkie--Test--Store.md) — `mock-store` accepts `:state-class` / `:initial-state`
 
 ### method enable-debug
 
@@ -333,7 +376,15 @@ Turn off debug logging.
 method db() returns Hash
 ```
 
-Access the raw state Hash. Read-only in practice — mutate via dispatch.
+Access the raw state Hash. Read-only in practice — mutate via dispatch. On a typed store there is no state Hash; this dies with a pointer to `state`.
+
+### method state
+
+```raku
+method state() returns Mu
+```
+
+The current state: the root schema instance on a typed store, the state Hash otherwise. The uniform read entry point — `.state` works on both store kinds where `.db` is Hash-only. Read-only in practice — mutate via dispatch.
 
 ### method get-in
 
