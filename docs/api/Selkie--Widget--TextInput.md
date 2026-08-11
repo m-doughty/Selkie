@@ -132,6 +132,14 @@ Find the position of the start of the previous word at or before `$pos` in `$s`.
 
 Selection anchor offset. -1 means "no selection" — the cursor is a bare caret. When >= 0, the selection covers the half-open range from `min(anchor, cursor)` to `max(anchor, cursor)`. The cursor is the movable end; the anchor stays put while extending.
 
+### has Str $.mask-char
+
+Character painted in place of every buffer character. Setting it at construction is what makes an input a password field; it is never changed afterwards. Whether the mask is **currently** applied is a separate, runtime question — ask `masked`, not this.
+
+### has Bool $!revealed
+
+Reveal switch behind `masked`. Off by default, so a masked input starts masked; `set-revealed` flips it for show-password affordances. Kept separate from `mask-char` so a reveal is reversible without the widget having to remember what it used to mask with, and so revealing an input that was never masked is a harmless no-op rather than a special case.
+
 ### has Callable &.highlight-provider
 
 Optional pull-based highlight hook: a `Callable(Str $buffer)` returning a list of `Selkie::Widget::TextInput::HighlightSpan`. Consulted on every `render`, so it must be pure and cheap — memoise on the buffer string if the computation is nontrivial. Because decorations are pulled at paint time they can never go stale against the buffer, including after `set-text-silent` (which deliberately skips `on-change`). Ignored while `mask-char` is set — masked inputs expose no content semantics.
@@ -227,6 +235,40 @@ method clear() returns Mu
 ```
 
 Empty the buffer. Equivalent to `set-text('')` — emits on `on-change`.
+
+### method masked
+
+```raku
+method masked() returns Bool
+```
+
+True while the buffer is being painted as mask characters: the input was built with a `mask-char` **and** has not been revealed. This — not `mask-char.defined` — is what gates every content-revealing behaviour (the painted text, highlight spans, ghost suggestions).
+
+### method revealed
+
+```raku
+method revealed() returns Bool
+```
+
+True while a masked input is showing its contents in the clear. Always False for an input that has no `mask-char`: there is nothing to reveal, so nothing is revealed.
+
+### method set-revealed
+
+```raku
+method set-revealed(
+    Bool:D $on
+) returns Nil
+```
+
+Show or re-hide a masked input's contents — the show-password affordance. A no-op on an input with no `mask-char` (there is no mask to lift) and on a repeat of the current state, so wiring it to a checkbox that re-emits on every render costs nothing. Affects **display only**. The buffer, the caret, `text` and every Supply behave identically either way, so a form can be submitted revealed or hidden with the same result. =begin code :lang<raku> my $pw = Selkie::Widget::TextInput.new( sizing => Sizing.fixed(1), mask-char => '*'); $pw.set-revealed(True); # user ticked "show password" $pw.masked; # False $pw.text; # unchanged either way =end code
+
+### method toggle-revealed
+
+```raku
+method toggle-revealed() returns Bool
+```
+
+Flip `revealed` and return the new state. Convenience for a keybind handler, which usually has nowhere to read the current state from. Returns False (and does nothing) on an unmasked input.
 
 ### method on-submit
 

@@ -27,6 +27,7 @@
     "Selkie::App::Internal::RenderLoop": "lib/Selkie/App/Internal/RenderLoop.rakumod",
     "Selkie::App::Internal::ScreenModalLifecycle": "lib/Selkie/App/Internal/ScreenModalLifecycle.rakumod",
     "Selkie::App::Internal::Terminal": "lib/Selkie/App/Internal/Terminal.rakumod",
+    "Selkie::App::Internal::TerminalReport": "lib/Selkie/App/Internal/TerminalReport.rakumod",
     "Selkie::App::Internal::TerminalSequences": "lib/Selkie/App/Internal/TerminalSequences.rakumod",
     "Selkie::BorderStyle": "lib/Selkie/BorderStyle.rakumod",
     "Selkie::Container": "lib/Selkie/Container.rakumod",
@@ -108,5 +109,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.12.0"
+  "version": "0.12.1"
 }

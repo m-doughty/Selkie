@@ -202,7 +202,20 @@ has UInt $!scroll-x = 0;    # horizontal scroll for long input
 has Int $!sel-anchor = -1;
 
 has Str $.placeholder is rw = '';
+
+#|( Character painted in place of every buffer character. Setting it
+    at construction is what makes an input a password field; it is
+    never changed afterwards. Whether the mask is B<currently> applied
+    is a separate, runtime question — ask C<masked>, not this. )
 has Str $.mask-char;
+
+#|( Reveal switch behind C<masked>. Off by default, so a masked input
+    starts masked; C<set-revealed> flips it for show-password
+    affordances. Kept separate from C<mask-char> so a reveal is
+    reversible without the widget having to remember what it used to
+    mask with, and so revealing an input that was never masked is a
+    harmless no-op rather than a special case. )
+has Bool $!revealed = False;
 
 #|( Optional pull-based highlight hook: a C<Callable(Str $buffer)>
     returning a list of C<Selkie::Widget::TextInput::HighlightSpan>.
@@ -401,6 +414,57 @@ method set-text-silent(Str:D $t) {
 #| C<on-change>.
 method clear() { self.set-text('') }
 
+#|( True while the buffer is being painted as mask characters: the
+    input was built with a C<mask-char> B<and> has not been revealed.
+    This — not C<mask-char.defined> — is what gates every
+    content-revealing behaviour (the painted text, highlight spans,
+    ghost suggestions). )
+method masked(--> Bool) {
+    $!mask-char.defined && !$!revealed;
+}
+
+#|( True while a masked input is showing its contents in the clear.
+    Always False for an input that has no C<mask-char>: there is
+    nothing to reveal, so nothing is revealed. )
+method revealed(--> Bool) {
+    $!mask-char.defined && $!revealed;
+}
+
+#|( Show or re-hide a masked input's contents — the show-password
+    affordance. A no-op on an input with no C<mask-char> (there is no
+    mask to lift) and on a repeat of the current state, so wiring it
+    to a checkbox that re-emits on every render costs nothing.
+
+    Affects B<display only>. The buffer, the caret, C<text> and every
+    Supply behave identically either way, so a form can be submitted
+    revealed or hidden with the same result.
+
+    =begin code :lang<raku>
+    my $pw = Selkie::Widget::TextInput.new(
+        sizing => Sizing.fixed(1), mask-char => '*');
+    $pw.set-revealed(True);      # user ticked "show password"
+    $pw.masked;                  # False
+    $pw.text;                    # unchanged either way
+    =end code
+    )
+method set-revealed(Bool:D $on --> Nil) {
+    return without $!mask-char;
+    return if $!revealed == $on;
+    $!revealed = $on;
+    self.mark-dirty;
+    Nil;
+}
+
+#|( Flip C<revealed> and return the new state. Convenience for a
+    keybind handler, which usually has nowhere to read the current
+    state from. Returns False (and does nothing) on an unmasked
+    input. )
+method toggle-revealed(--> Bool) {
+    return False without $!mask-char;
+    self.set-revealed(!$!revealed);
+    $!revealed;
+}
+
 #| Supply emitting the current buffer contents when the user presses
 #| Enter.
 method on-submit(--> Supply) { $!submit-supplier.Supply }
@@ -438,7 +502,7 @@ method render() {
         self.apply-style($style);
         # Ensure cursor is visible
         self!adjust-scroll;
-        my $display-buf = $!mask-char.defined
+        my $display-buf = self.masked
             ?? $!mask-char x $!buffer.chars
             !! $!buffer;
         my $visible = $display-buf.substr($!scroll-x, $w);
@@ -449,7 +513,7 @@ method render() {
         # below. Spans merge onto the base style so fg-only span
         # styles keep the input background. Clipped to the visible
         # window; later spans win on overlap.
-        if &!highlight-provider.defined && !$!mask-char.defined {
+        if &!highlight-provider.defined && !self.masked {
             for &!highlight-provider($!buffer).list -> $span {
                 next without $span;
                 my $lo = $span.start max $!scroll-x;
@@ -466,7 +530,7 @@ method render() {
         # is not part of the buffer, so !adjust-scroll ignores it and
         # anything past the right edge simply clips.
         my Str $ghost = '';
-        if &!suggest-provider.defined && !$!mask-char.defined
+        if &!suggest-provider.defined && !self.masked
            && $!focused && $!cursor == $!buffer.chars {
             $ghost = &!suggest-provider($!buffer, $!cursor) // '';
             if $ghost.chars > 0 {
@@ -666,7 +730,7 @@ method handle-event(Selkie::Event $ev --> Bool) {
                 # At end-of-buffer: accept the ghost suggestion if one
                 # is on offer. insert-text does one buffer concat and
                 # emits on-change exactly once.
-                if &!suggest-provider.defined && !$!mask-char.defined
+                if &!suggest-provider.defined && !self.masked
                    && !self.has-selection {
                     my $tail = &!suggest-provider($!buffer, $!cursor);
                     if $tail.defined && $tail.chars > 0 {

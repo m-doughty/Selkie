@@ -108,6 +108,7 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::Align](Selkie--Align.md)
 - [Selkie::Alpha](Selkie--Alpha.md)
 - [Selkie::App::Internal::Animation](Selkie--App--Internal--Animation.md)
+- [Selkie::App::Internal::TerminalReport](Selkie--App--Internal--TerminalReport.md)
 - [Selkie::BorderStyle](Selkie--BorderStyle.md)
 - [Selkie::Gradient](Selkie--Gradient.md)
 - [Selkie::Tween](Selkie--Tween.md)

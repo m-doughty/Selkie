@@ -7,7 +7,7 @@ use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
 
-plan 48;
+plan 52;
 
 subtest "construction defaults" => {
     plan 3;
@@ -541,4 +541,70 @@ subtest "right with an active selection clears it instead of accepting" => {
     $ti.handle-event(key-event(id => NCKEY_RIGHT));
     is $ti.text, 'Elec', 'selection path: no tail inserted';
     nok $ti.has-selection, 'selection cleared';
+};
+
+# --- Show-password reveal ------------------------------------------------
+#
+# A masked field is unreadable by design, which is exactly what made a
+# login incident invisible: characters the user never typed sat in the
+# field as indistinguishable bullets. `set-revealed` is the escape
+# hatch a show-password affordance is built on. It is a DISPLAY switch
+# only — the buffer, the caret and every Supply behave identically
+# either way, so a form submits the same string revealed or hidden.
+
+subtest "a masked input starts masked and reveals on request" => {
+    plan 6;
+    my $ti = Selkie::Widget::TextInput.new(mask-char => '*');
+    ok $ti.masked, 'masked out of the box';
+    nok $ti.revealed, 'and not revealed';
+
+    $ti.set-revealed(True);
+    ok $ti.revealed, 'revealed after set-revealed(True)';
+    nok $ti.masked, 'and no longer masked';
+
+    $ti.set-revealed(False);
+    ok $ti.masked, 're-hidden by set-revealed(False)';
+    nok $ti.revealed, 'and no longer revealed';
+};
+
+subtest "revealing changes nothing about the content" => {
+    plan 5;
+    my $ti = Selkie::Widget::TextInput.new(mask-char => '*');
+    $ti.resize(1, 40);
+    $ti.set-focused(True);
+    my @changes;
+    $ti.on-change.tap: -> $t { @changes.push($t) };
+    for 'p', 'w', '1' -> $c {
+        $ti.handle-event(key-event(id => $c.ord, char => $c));
+    }
+    is $ti.text, 'pw1', 'typed into a masked field';
+
+    $ti.set-revealed(True);
+    is $ti.text, 'pw1', 'the buffer is untouched by revealing';
+    is @changes.elems, 3, 'and revealing emits nothing on on-change';
+
+    $ti.handle-event(key-event(id => '2'.ord, char => '2'));
+    is $ti.text, 'pw12', 'typing still works while revealed';
+    $ti.set-revealed(False);
+    is $ti.text, 'pw12', 'and re-hiding keeps it';
+};
+
+subtest "toggle-revealed flips and reports the new state" => {
+    plan 3;
+    my $ti = Selkie::Widget::TextInput.new(mask-char => '*');
+    is $ti.toggle-revealed, True, 'first toggle reveals';
+    is $ti.toggle-revealed, False, 'second toggle re-hides';
+    ok $ti.masked, 'and the field is masked again';
+};
+
+subtest "an input with no mask-char cannot be revealed" => {
+    plan 4;
+    # Nothing to lift, so both calls are no-ops rather than a way to
+    # turn an ordinary field into a password field by accident.
+    my $ti = Selkie::Widget::TextInput.new;
+    nok $ti.masked, 'never masked';
+    nok $ti.revealed, 'never revealed';
+    $ti.set-revealed(True);
+    nok $ti.revealed, 'set-revealed(True) does nothing';
+    is $ti.toggle-revealed, False, 'and toggle-revealed reports no reveal';
 };

@@ -2,6 +2,37 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.12.1  2026-08-11T10:53:32+01:00
+    - Input dispatch no longer types fragmented terminal capability
+      replies into the focused widget. A terminal answers DA1/DA2, CPR,
+      XTWINOPS, XTGETTCAP, XTVERSION, XTSMGRAPHICS, DECRPM, SGR mouse,
+      OSC colour and the kitty keyboard/graphics protocols by writing an
+      escape sequence back on the tty; notcurses absorbs those replies
+      only when the whole reply lands in one read(2). Measured against
+      notcurses 3.0.17 in a pty, splitting `\e[?64;1;2;6;9;15;18;21;22c`
+      with as little as a 0.5ms pause makes notcurses replay it as 26
+      ordinary keypresses — which is how twenty-five characters of
+      `[?64;1;2;...c` once ended up prepended to a passphrase in a
+      masked login field on a machine whose cores were all busy.
+      Selkie now reassembles an Escape-led input burst, waiting briefly
+      (12ms for a bare Escape, 50ms once an introducer has arrived, and
+      only while what has arrived is still a valid partial sequence)
+      for the rest of a fragmented reply, and drops complete terminal
+      reports instead of dispatching them. Real typing cannot match:
+      a hit needs both a byte sequence nobody types and an arrival rate
+      nobody can type at — the whole sequence has to already be queued
+      between two consecutive non-blocking polls of a 60Hz loop. New
+      Selkie::App::Internal::TerminalReport carries the grammar and the
+      reasoning; t/99-terminal-report pins both.
+    - Selkie::Widget::TextInput gained a runtime reveal switch for
+      masked inputs: `masked`, `revealed`, `set-revealed(Bool)` and
+      `toggle-revealed`, which is what a show-password affordance is
+      built on. Display-only — the buffer, the caret, `text` and every
+      Supply behave identically either way, and revealing emits nothing
+      on `on-change`. Revealing an input built without a `mask-char` is
+      a no-op rather than a way to turn an ordinary field into a
+      password field by accident.
+
 0.12.0  2026-08-09T20:21:10+01:00
     - `try shell '...'` no longer takes an app's construction down with
       it. Proc throws from its `sink` method, and the statement-level

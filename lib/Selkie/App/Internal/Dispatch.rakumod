@@ -19,6 +19,7 @@ use Notcurses::Native::Input;
 use Notcurses::Native::Types;
 
 use Selkie::App::Internal::HitTest;
+use Selkie::App::Internal::TerminalReport;
 use Selkie::Event;
 use Selkie::Widget;
 
@@ -61,20 +62,137 @@ method !register-global-keybind(Str:D $spec, &handler, Str :$screen --> Nil) {
     };
 }
 
+#|( How many events the fragmented-report guard will look ahead over.
+    Generously above the longest real reply (an XTGETTCAP answer runs
+    to a few dozen characters) and far below a paste, which must keep
+    reaching C<flush-paste-batch> in one piece. )
+my constant REPORT-SCAN-MAX-EVENTS = 320;
+
+#|( How long the guard will hold a bare Escape waiting to see whether
+    an introducer follows it. Deliberately under one hot frame: an
+    Escape keypress closes a modal, and that must stay instant. The
+    cost of this being short is that a terminal reply fragmented
+    B<exactly> after its Escape byte is missed; the cost of it being
+    long is felt by every Escape the user presses. )
+my constant ESCAPE-GRACE-SECONDS = 0.012e0;
+
+#|( How long the guard will hold an Escape that is already followed by
+    a control-sequence introducer, waiting for the rest of the report
+    to arrive. Matches the quiet-gap the app's start-up drain uses.
+
+    This window is only ever entered by input that is already a valid
+    partial control sequence and nothing else, so the latency is not
+    something ordinary typing can provoke: the very first character
+    that cannot belong to a report ends the wait immediately and
+    everything collected is dispatched in order. )
+my constant REPORT-WAIT-SECONDS = 0.05e0;
+
+#| Poll interval while waiting for a fragmented report to complete.
+my constant REPORT-POLL-SECONDS = 0.002e0;
+
+#|( Drain the input queue behind an Escape and return the events that
+    survive report-stripping, appending everything read to C<@burst>
+    so the caller can count it.
+
+    Waits — briefly, and only while what has arrived so far is still a
+    viable partial report — for the rest of a fragmented reply. Under
+    load a terminal's answer to a capability query reaches notcurses
+    in pieces, and notcurses replays each piece as its own burst of
+    keypresses; without the wait the guard sees C<\e[?64;1;2>, cannot
+    match it, and types it into whatever has focus a frame before the
+    C<;6;9;15;18;21;22c> that would have completed it. )
+method !collect-escape-burst($nc, @burst --> List) {
+    my Instant $started = now;
+    my @out;
+    loop {
+        while @burst.elems < REPORT-SCAN-MAX-EVENTS {
+            my $ni = Ncinput.new;
+            my $id = notcurses_get_nblock($nc, $ni);
+            last if $id == 0 || $id == -1;
+            @burst.push(Selkie::Event.from-ncinput($ni));
+        }
+
+        @out = self!strip-terminal-reports(@burst);
+        # Everything matched: done, and nothing to wait for.
+        last unless @out;
+        # The head is no longer a partial report — either it never was
+        # one, or a character arrived that rules it out. Either way the
+        # survivors go through untouched, right now.
+        last unless self!escape-event(@out[0])
+                 && terminal-report-viable(self!burst-text(@out));
+        last if @burst.elems >= REPORT-SCAN-MAX-EVENTS;
+
+        my Num $budget = @out.elems > 1
+            ?? REPORT-WAIT-SECONDS
+            !! ESCAPE-GRACE-SECONDS;
+        last if (now - $started).Num >= $budget;
+        sleep REPORT-POLL-SECONDS;
+    }
+    @out.List;
+}
+
+#|( The leading run of single-character events as text, which is what
+    the recogniser works on. Stops at the first event with no
+    character — a synthesized key, a mouse report, a resize — because
+    a control sequence cannot span one. )
+method !burst-text(@events --> Str) {
+    my Str $text = '';
+    for @events -> $ev {
+        my $c = $ev.char;
+        last unless $c.defined && $c.chars == 1;
+        $text ~= $c;
+        last if $text.chars >= REPORT-SCAN-MAX-EVENTS;
+    }
+    $text;
+}
+
 method !dispatch-input-burst($nc, Selkie::Event $first, Instant $frame-start --> Int) {
     my Int $input-events = 1;
-    $!event-supplier.emit($first);
-    self!dispatch-event($first);
+
+    # Events pulled off notcurses ahead of dispatch. Only the
+    # fragmented-report guard below fills this; everything else drains
+    # one event at a time, exactly as it always did.
+    my @pending;
+
+    if self!escape-event($first) {
+        # An Escape at the head of a burst is the one shape a
+        # fragmented terminal reply can take (notcurses replays an
+        # aborted escape from its first byte). Collect what is queued
+        # behind it and strip any complete control sequence off the
+        # front — see Selkie::App::Internal::TerminalReport for why
+        # this cannot match something the user typed.
+        my @burst = ($first,);
+        @pending = self!collect-escape-burst($nc, @burst);
+        $input-events = @burst.elems;
+        # The whole burst was one (or more) terminal replies: nothing
+        # reaches the widget tree, and no keystroke was consumed to do
+        # it. This is the fix for the login-field injection.
+        return $input-events unless @pending;
+    } else {
+        @pending.push($first);
+    }
+
+    my $head = @pending.shift;
+    $!event-supplier.emit($head);
+    self!dispatch-event($head);
 
     # Drain any further pending input with the non-blocking variant. Paste
     # batching keeps text input from doing one O(n) buffer rebuild per char.
     my @paste-batch;
     loop {
-        my $ni2 = Ncinput.new;
-        my $id2 = notcurses_get_nblock($nc, $ni2);
-        last if $id2 == 0 || $id2 == -1;
-        my $ev2 = Selkie::Event.from-ncinput($ni2);
-        $input-events++;
+        my $ev2;
+        if @pending {
+            # Already pulled off notcurses by the guard above; these
+            # must be dispatched rather than re-read, and the frame
+            # budget below must not drop them on the floor.
+            $ev2 = @pending.shift;
+        } else {
+            my $ni2 = Ncinput.new;
+            my $id2 = notcurses_get_nblock($nc, $ni2);
+            last if $id2 == 0 || $id2 == -1;
+            $ev2 = Selkie::Event.from-ncinput($ni2);
+            $input-events++;
+        }
 
         if self!is-paste-char($ev2) && self!focused-can-insert-text {
             @paste-batch.push($ev2.char);
@@ -86,11 +204,44 @@ method !dispatch-input-burst($nc, Selkie::Event $first, Instant $frame-start -->
             $!event-supplier.emit($ev2);
             self!dispatch-event($ev2);
         }
-        last if (now - $frame-start).Num > 0.2e0;
+        last if !@pending && (now - $frame-start).Num > 0.2e0;
     }
     self!flush-paste-batch(@paste-batch.join('')) if @paste-batch;
 
     $input-events;
+}
+
+#|( True for a bare Escape keypress — no modifiers, no mouse, the
+    literal C<0x1b> that notcurses replays as the first byte of an
+    escape sequence it gave up on. )
+method !escape-event(Selkie::Event $ev --> Bool) {
+    $ev.event-type ~~ KeyEvent
+        && $ev.id == NCKEY_ESC
+        && !$ev.has-any-modifier;
+}
+
+#|( Drop every complete terminal report from the front of an
+    Escape-led burst, returning the events that survive.
+
+    Reports are only ever stripped from the head: once a character
+    that cannot be part of one is reached the rest of the burst is
+    returned untouched, so a reply immediately followed by real typing
+    (which is exactly what the login-screen incident looked like —
+    C<\e[?64;1;2;6;9;15;18;21;22c> arriving between two of the user's
+    keystrokes) loses the reply and keeps the typing.
+
+    Events with no character — synthesized keys, mouse, resize — end
+    the scan: they cannot be part of a control sequence, and a report
+    cannot span one. )
+method !strip-terminal-reports(@burst --> List) {
+    return @burst.List unless @burst && self!escape-event(@burst[0]);
+    # Each event contributes exactly one character, so a match length
+    # in characters is also a match length in events.
+    my Int $matched = terminal-report-strip-length(self!burst-text(@burst));
+    return @burst.List if $matched == 0;
+    # Half-open slice: an exactly-consumed burst yields the empty list
+    # rather than a one-element list of Nil.
+    @burst[$matched ..^ @burst.elems].List;
 }
 
 method !focused-can-insert-text(--> Bool) {

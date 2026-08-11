@@ -88,6 +88,34 @@ Your own C<on-key> registrations don't override these by default — if
 you need to, register your handler with a matching spec and call C<quit>
 or C<close-modal> yourself.
 
+=head2 Fragmented terminal reports
+
+Terminals answer capability queries (device attributes, cursor
+position, window geometry, C<XTGETTCAP>, C<XTVERSION>, the kitty
+keyboard and graphics protocols, OSC colour queries) by writing an
+escape sequence back on the tty, indistinguishable at the byte level
+from the user typing it. notcurses recognises and swallows those
+replies — but only when the whole reply arrives in a single read. A
+reply split across two reads, which takes a scheduling delay of under
+a millisecond between the terminal's two writes, is replayed to the
+application one keypress per byte.
+
+Into a focused text input, that is a line of garbage nobody typed. It
+is not theoretical: it put twenty-five characters of
+C<[?64;1;2;6;9;15;18;21;22c> in front of a passphrase in a masked
+login field, on a machine whose cores were all busy, where the only
+visible symptom was a few extra bullets and a rejected password.
+
+C<Selkie::App> defends against this in its input dispatch. An
+Escape-led burst is reassembled — waiting briefly, and only while what
+has arrived so far is still a valid partial control sequence — and any
+complete terminal report is dropped instead of dispatched. Ordinary
+typing cannot be caught by it: a match needs both a byte sequence
+nobody types and an arrival rate nobody can type at. Nothing is
+required of application code; see
+C<Selkie::App::Internal::TerminalReport> for the grammar and the
+reasoning.
+
 =head1 LIFECYCLE
 
 Construction calls C<notcurses_init>, enables mouse support, drains any
