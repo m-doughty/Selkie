@@ -2,6 +2,12 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.14.1  2026-08-12T20:03:43+01:00
+    - Notcurses::Native dependency floor raised to 0.5.0 — the release
+      whose prebuilt binary packs carry self-built, licence-audited
+      LGPL dependencies (with corresponding source attached to each
+      binary release) on every platform.
+
 0.14.0  2026-08-12T02:47:38+01:00
     - [2026-08-12] Snapshot tests no longer touch the real terminal —
       fixes intermittent whole-suite hangs (observed under interactive
