@@ -325,7 +325,10 @@ derived value and you need a side effect as well as a dirty mark.
 All three use C<$id> as a unique key — re-subscribing with the same id
 overwrites the previous subscription. C<unsubscribe($id)> removes one
 by key; C<unsubscribe-widget($w)> removes every subscription bound to
-a widget (used during widget destruction).
+a widget (used during widget destruction, where it fires once per
+widget of the torn-down subtree — it reads a widget-keyed reverse
+index, so its cost tracks that widget's own subscriptions rather than
+the size of the store).
 
 =head2 Mutation safety
 
@@ -352,9 +355,12 @@ in C<!process-queue> or app code calling C<unsubscribe> directly —
 take effect immediately as before. The defer mechanism is invisible
 to that path.
 
-The invariant the walks maintain: C<%!subscriptions> and
-C<%!push-subs-by-key> are never mutated while a walk is iterating
-them. Earlier implementations relied on C<:exists> guards plus
+The invariant the walks maintain: C<%!subscriptions>,
+C<%!push-subs-by-key>, and the by-widget reverse index are never
+mutated while a walk is iterating them — all three are written from
+the same C<!do-unsubscribe> chokepoint, so the deferred flush keeps
+them consistent with each other rather than only with the queue.
+Earlier implementations relied on C<:exists> guards plus
 C<.keys.List> snapshots, but neither survived realistic load
 (App::Cantina character changes cascade ~120 C<unsubscribe> calls
 through one callback firing); the typed eager Array snapshot
@@ -541,6 +547,28 @@ has %!fx-handlers;       # fx-name → &handler
 has %!subscriptions;     # sub-id → Hash{ path|compute, last-digest, last-raw, widget, deep }
 has Bool $!subs-primed = False;
 
+#|( Reverse index: C<$widget.WHICH> → SetHash of the sub-ids bound to
+    that widget. Exists so C<unsubscribe-widget> — which fires once per
+    widget of a torn-down subtree, i.e. hundreds of times per modal or
+    screen teardown — is a hash lookup instead of a grep over every
+    live subscription (measured at 38-40ms per dialog close in a
+    consumer app running ~850 live subs).
+
+    Keyed on C<.WHICH> rather than the widget itself so the index never
+    pins a destroyed widget alive, and because C<.WHICH> equality is
+    exactly the C<===> test the grep used — including for the
+    undefined-widget case, where subscriptions registered with a type
+    object all share one bucket.
+
+    Maintained in lockstep with C<%!subscriptions>: written by
+    C<!index-widget-sub> from every C<subscribe*> variant and cleared by
+    C<!do-unsubscribe>, which is the single point where an entry
+    actually leaves C<%!subscriptions> — including the deferred flush at
+    the end of a subscription walk. Updating it at the C<unsubscribe>
+    request site instead would desync the index from the hash for the
+    remainder of any walk. )
+has %!subs-by-widget;
+
 # --- Push-based path subscription infrastructure -------------------
 #
 # Path subscriptions (`subscribe` + `subscribe-path-callback`) don't
@@ -573,6 +601,11 @@ has %!push-subs-by-key;   # path-key → Array[sub-id]
 # safety" in the Pod above for the contract.
 has Bool    $!in-subscription-walk = False;
 has SetHash $!pending-unsubscribes .= new;
+# Ids whose subscribe-path-callback prime is currently on the call
+# stack — the re-entrancy latch that turns a callback re-subscribing
+# its own id (directly or via a cycle) from unbounded recursion into
+# a logged no-op. See subscribe-path-callback.
+has SetHash $!priming-subs .= new;
 
 has IO::Handle $!debug-log;
 has Bool $!debug-dispatches    = False;
@@ -904,6 +937,7 @@ method subscribe(Str:D $id, @path, Selkie::Widget $widget,
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
+    self!index-widget-sub($id, $widget);
     %!subscriptions{$id} = {
         type       => 'path',
         path       => @path.List,
@@ -934,13 +968,24 @@ method subscribe(Str:D $id, @path, Selkie::Widget $widget,
     Change detection is digest-based, mirroring C<subscribe>. Pass
     C<:identity-check-only> when the watched path's value is replaced
     wholesale per write. The callback always receives the live current
-    value; only the change-gate computes the digest. )
+    value; only the change-gate computes the digest.
+
+    B<The prime calls your callback synchronously, before this method
+    returns.> Do not call C<subscribe-path-callback> again from inside
+    that callback for an id that is currently priming — a callback that
+    re-arms its own subscription on some condition (a cache miss, an
+    empty payload) would otherwise recurse without bound. The store
+    guards this: a prime re-entered for an id still inside its own
+    prime (directly or through a cycle of subscriptions) registers the
+    subscription but skips the nested prime, and logs the skip when
+    debug logging is enabled. )
 method subscribe-path-callback(Str:D $id, @path, &callback, Selkie::Widget $widget,
                                Bool :$identity-check-only = False) {
     if $!pending-unsubscribes{$id} {
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
+    self!index-widget-sub($id, $widget);
     %!subscriptions{$id} = {
         type       => 'path-callback',
         path       => @path.List,
@@ -953,6 +998,27 @@ method subscribe-path-callback(Str:D $id, @path, &callback, Selkie::Widget $widg
     # gets configured immediately. Mark dirty too — callback may or
     # may not trigger a render indirectly, but the prime render is
     # always desired.
+    #
+    # Re-entrancy latch: the prime runs the caller's callback
+    # synchronously, and a callback that re-subscribes its own id (or
+    # completes a cycle back to one still priming) would recurse
+    # without bound — observed as a silent app-wide freeze, since the
+    # recursion never returns to the tick that hosts it. The
+    # subscription above is fully registered either way; only the
+    # nested prime is skipped.
+    if $!priming-subs{$id} {
+        self!log-line("subscribe-path-callback('$id') re-entered its own "
+            ~ "prime — nested prime skipped; do not re-subscribe from "
+            ~ "inside a prime callback");
+        return;
+    }
+    $!priming-subs.set($id);
+    # LEAVE fires on EVERY method exit — including the early return
+    # above, which lexically precedes it. Guard the unset so a
+    # latch-hit exit can't clear the entry the OUTER prime set; only
+    # the frame that set the latch releases it.
+    my Bool $latched = True;
+    LEAVE $!priming-subs.unset($id) if $latched;
     my $current = self.get-in(|@path);
     self!sub-changed(%!subscriptions{$id}, $current);   # prime change cache
     $widget.mark-dirty if $widget.defined;
@@ -993,6 +1059,7 @@ method subscribe-computed(Str:D $id, &compute, Selkie::Widget $widget,
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
+    self!index-widget-sub($id, $widget);
     %!subscriptions{$id} = {
         type       => 'computed',
         compute    => &compute,
@@ -1017,6 +1084,7 @@ method subscribe-with-callback(Str:D $id, &compute, &callback, Selkie::Widget $w
         self!do-unsubscribe($id);
         $!pending-unsubscribes.unset($id);
     }
+    self!index-widget-sub($id, $widget);
     %!subscriptions{$id} = {
         type       => 'callback',
         compute    => &compute,
@@ -1050,7 +1118,30 @@ method !do-unsubscribe(Str:D $id) {
     if (%sub<type> // '') eq any('path', 'path-callback') {
         self!unindex-push-sub($id, %sub<path>);
     }
+    self!unindex-widget-sub($id, %sub<widget>);
     %!subscriptions{$id}:delete;
+}
+
+#|( Bind C<$id> to C<$widget> in the reverse index, first releasing
+    whatever widget the id was previously bound to. Re-subscribing an
+    existing id to a different widget is legal (it overwrites the
+    C<%!subscriptions> entry), so without the release step the old
+    widget's bucket would keep a stale id and C<unsubscribe-widget>
+    would tear down a subscription that no longer belongs to it. )
+method !index-widget-sub(Str:D $id, $widget) {
+    with %!subscriptions{$id} -> %existing {
+        self!unindex-widget-sub($id, %existing<widget>);
+    }
+    my $key = $widget.WHICH;
+    %!subs-by-widget{$key} = SetHash.new unless %!subs-by-widget{$key}:exists;
+    %!subs-by-widget{$key}.set($id);
+}
+
+method !unindex-widget-sub(Str:D $id, $widget) {
+    my $key = $widget.WHICH;
+    return unless %!subs-by-widget{$key}:exists;
+    %!subs-by-widget{$key}.unset($id);
+    %!subs-by-widget{$key}:delete unless %!subs-by-widget{$key}.elems;
 }
 
 # Drain the pending-unsubscribe set, applying each deferred removal.
@@ -1064,9 +1155,21 @@ method !flush-pending-unsubscribes() {
 
 #|( Remove every subscription bound to a widget. Called automatically by
     C<Selkie::Container> when a child is removed — you rarely call this
-    yourself. )
+    yourself.
+
+    O(subs on this widget), not O(all subs), via the C<%!subs-by-widget>
+    reverse index; a widget that never subscribed has no bucket and
+    costs one failed hash lookup. Removal itself goes through
+    C<unsubscribe>, so calling this from inside a subscription callback
+    defers exactly like a direct C<unsubscribe> does — the bucket keeps
+    the ids until the walk's flush actually removes them, which makes a
+    repeat call in the same walk a harmless no-op rather than a
+    double-removal. )
 method unsubscribe-widget(Selkie::Widget $widget) {
-    my @to-remove = %!subscriptions.grep(*.value<widget> === $widget).map(*.key);
+    my $key = $widget.WHICH;
+    return unless %!subs-by-widget{$key}:exists;
+    # Snapshot: !do-unsubscribe mutates (and can delete) the bucket.
+    my Str:D @to-remove = %!subs-by-widget{$key}.keys;
     self.unsubscribe($_) for @to-remove;
 }
 

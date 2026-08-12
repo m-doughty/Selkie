@@ -2,6 +2,127 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.14.0  2026-08-12T02:47:38+01:00
+    - [2026-08-12] Snapshot tests no longer touch the real terminal —
+      fixes intermittent whole-suite hangs (observed under interactive
+      runs and `mi6 release`) and one-off blank renders. notcurses
+      ignores its non-tty output FILE* and interrogates the controlling
+      terminal via /dev/tty during init, blocking without timeout on
+      the query replies; with dozens of scenario subprocesses doing
+      init/stop round-trips against the developer's terminal, a lost
+      or fragmented reply (tmux fragments them) froze the suite, and a
+      garbled one could degrade init into an empty render.
+      Selkie::Test::Snapshot now detaches from the controlling
+      terminal (POSIX setsid) before notcurses_init, so init is the
+      same deterministic headless path everywhere: no queries, no
+      termios/Kitty-protocol churn on the developer's terminal, no
+      pixel-capability variance between local runs and CI. Best-effort:
+      a scenario launched directly from an interactive shell is a
+      process-group leader and stays attached (that's the documented
+      "rerun standalone" debugging path); SELKIE_SNAPSHOT_ATTACH_TTY=1
+      skips the detach explicitly. The harness also drains scenario
+      stderr concurrently with stdout, removing a latent pipe-buffer
+      deadlock for scenarios that die spewing diagnostics.
+      xt/07-snapshot-detached-tty reproduces the hang environment with
+      script(1) — a pty whose master never answers queries — and
+      asserts prompt completion plus golden output.
+    - [2026-08-11] Store.subscribe-path-callback guards its prime
+      against re-entry. The prime invokes the caller's callback
+      synchronously; a callback that re-subscribed its own id on some
+      condition (a cache-miss re-arm in a consumer app) recursed
+      without bound inside the hosting tick — an app-wide freeze with
+      no error, no further frames, and dead input, since the render
+      loop hosts store ticks. Ids whose prime is on the call stack are
+      latched: a re-entered subscription (direct or via a cycle) still
+      registers, but its nested prime is skipped and logged to the
+      store debug log. Independent nested subscriptions are unaffected.
+      The synchronous-prime contract is now documented in the method
+      Pod. t/106-subscribe-prime-reentry covers self-cycle, mutual
+      cycle, and the legitimate nested case.
+    - [2026-08-11] Render-loop performance: five changes root-caused
+      against a real-world consumer capture where idle frames cost 250-340ms
+      and `image.destroy-blit-plane` accounted for 33% of all frame
+      time. Behaviour is unchanged; the framework simply stops doing
+      work it was throwing away.
+      (1) Image.render-viewport-crop now diffs a render cache before
+      tearing its sprixel down, the counterpart of the diff
+      Image.render already had. The key covers the parent plane, the
+      source id, clip-only, the widget's own cell rect, cell-pixel
+      geometry, the caller's crop window, and the pixel protocol —
+      exported as `crop-cache-key` so the invalidation matrix is
+      testable without a terminal. "The image is entirely scrolled out
+      of view" is cached as a verdict of its own, so a fully off-screen
+      image stops re-running the rescale and geometry probe every
+      frame. Paired with it: Image.render no longer destroys a
+      crop-owned blit plane when it defers for a :clip-only image.
+      Together these break a self-sustaining loop — every teardown
+      dirtied the card that had just rendered, which re-rendered, which
+      tore down again.
+      (2) Selkie::Tree's mark-widgets-in-rect-dirty prunes parked
+      subtrees. A parked widget's descendants ride its plane off-screen
+      in notcurses, so none of them can intersect an on-screen rect;
+      in a long transcript that skips ~95% of the tree (measured 36ms
+      -> 1.7ms for a 9,600-widget tree). The capability tests for
+      `children` / `content` moved to nqp::can, which answers the same
+      question as .^can without building the candidate list (~4x
+      cheaper per node, and the duck-typing is deliberate: CardList
+      and ViewportedCardList expose children without composing
+      Container). Selkie::Widget gains `is-parked` to support this,
+      maintained by reposition / init-plane / adopt-plane; `park` now
+      always routes through reposition so the latch cannot desync.
+      (3) Selkie::Store indexes subscriptions by widget, so
+      unsubscribe-widget is O(that widget's subs) instead of a grep
+      over every live subscription — it fires once per widget of a
+      torn-down subtree, and cost 38-40ms per dialog close at
+      a consumer app's ~850 live subs. The index is maintained at the
+      single point where entries actually leave the hash, so it stays
+      consistent through the defer-mutations-during-walks path.
+      (4) Selkie::ScreenManager.remove-screen (and .destroy)
+      unsubscribe the screen's tree before destroying it. Plain destroy
+      only reaches what each container's own destroy reaches, which
+      misses exactly the containers that hold children outside
+      @!children — CardList's cards, Border/Modal's content — leaking
+      ~7 subscriptions per editor open/close cycle in a consumer app,
+      each one then paying pull-check cost on every later tick. The
+      walk is now Selkie::Widget.unsubscribe-subtree, shared with
+      Container's remove / clear cascade, which also fixes that
+      cascade's blind spot for CardList.
+      (5) The swap path is instrumented: `screen.switch` (with the
+      live subscription count) and `screen.remove` spans, so a capture
+      shows what a screen swap actually costs instead of leaving it
+      inside an opaque ui.input.dispatch.
+    - [2026-08-11] Selkie::Widget::MultiLineInput gains an opt-in
+      `enter-submits` mode for chat-style composition. Default is
+      False and changes nothing: Enter inserts a newline, Ctrl+Enter
+      emits on on-submit, and every other Enter chord inserts, exactly
+      as before. Set it True (constructor argument or runtime
+      assignment — the attribute is `is rw`) and the Enter branch
+      inverts: a bare Enter submits, while Alt+Enter, Shift+Enter and
+      Ctrl+Enter insert a newline. The newline path replaces the
+      active selection and the keystroke is consumed in both modes;
+      submitting emits the buffer verbatim and never clears it.
+      Alt+Enter is the binding worth advertising in an app's help
+      text: it is the only Enter chord that survives every keyboard
+      encoding, because legacy terminals transmit Alt as an Escape
+      prefix (Alt+Enter is ESC CR, two bytes) whereas Shift+Enter and
+      Ctrl+Enter are byte-identical to a plain Enter there and
+      therefore submit. Shift/Ctrl are wired as aliases for the
+      terminals that can report them (kitty keyboard protocol,
+      XTMODKEYS).
+    - [2026-08-11] Selkie::Event.from-ncinput now decodes legacy
+      ESC-prefix Alt. notcurses coalesces the two bytes a legacy
+      terminal sends for Alt+key into a single ncinput, but records
+      the fact only in the deprecated `alt` boolean — its `modifiers`
+      bitmask stays zero (src/lib/automaton.c, escape-root fallback),
+      and Selkie read only the bitmask. Alt-modified keys were
+      therefore indistinguishable from unmodified ones on every
+      terminal without the kitty keyboard protocol or XTMODKEYS: no
+      `alt+X` keybind could fire there, and Alt+Enter looked like a
+      bare Enter. The boolean is now folded into the modifier Set
+      alongside the existing bitmask decode and the legacy Ctrl+A..Z
+      control-code remap, so widgets and Keybind.matches see one
+      normalised Mod-Alt whichever encoding the terminal speaks.
+
 0.13.0  2026-08-11T16:20:49+01:00
     - [2026-08-11] The typed store. Selkie::Store::Schema is a base
       class for declaring an app's state tree as typed, immutable

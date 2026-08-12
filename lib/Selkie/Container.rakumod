@@ -164,22 +164,23 @@ method clear() {
     self.mark-dirty;
 }
 
+# Thin wrapper over Widget.unsubscribe-subtree, which owns the walk.
+# Kept as a private method because every call site inside Container
+# reads better as an intention ("unsubscribe this child's tree") than
+# as a method call on the child, and because it pins the fallback store
+# to the container's own — a child added before the container had a
+# store may never have had one propagated to it.
+#
+# The walk itself is duck-typed on `children` / `content` rather than
+# `~~ Selkie::Container`: Border / Modal hold their child under
+# `.content`, and CardList / ViewportedCardList expose their cards
+# through a `children` override without composing Container. Missing
+# any of those leaks subscriptions onto widgets whose planes the
+# destroy cascade has already freed — the next store tick then
+# re-dispatches into a dead widget's render / apply-style path
+# (ncplane_* on a freed plane = SIGBUS).
 method !unsubscribe-tree(Selkie::Widget $widget) {
-    $widget.store.unsubscribe-widget($widget) if $widget.store;
-    if $widget ~~ Selkie::Container {
-        for $widget.children -> $child {
-            self!unsubscribe-tree($child);
-        }
-    }
-    # Border / Modal hold their child under `.content`, not `.children`.
-    # Skipping them here used to leak subscriptions onto widgets whose
-    # planes were already freed by the destroy cascade — the next store
-    # tick would then re-dispatch into a dead widget's render / apply-
-    # style path (ncplane_* on a freed plane = SIGBUS).
-    if $widget.can('content') {
-        my $c = $widget.content;
-        self!unsubscribe-tree($c) if $c.defined;
-    }
+    $widget.unsubscribe-subtree(self.store);
 }
 
 #|( Render each child, cascading dirty to the whole subtree if the
@@ -212,7 +213,7 @@ method !render-children() {
     isn't tied to their parent's plane position (e.g. Image's sprixel,
     Modal's bg-plane) keep showing on terminal. )
 method park() {
-    self.reposition(self.park-y, 0) if self.plane;
+    self.reposition(self.park-y, 0);
     self!park-children(@!children);
     if self.can('content') && self.content.defined {
         self.content.park;

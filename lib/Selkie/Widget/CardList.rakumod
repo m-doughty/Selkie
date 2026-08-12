@@ -201,7 +201,7 @@ method handle-resize(UInt $rows, UInt $cols) {
     cards keep painting on the terminal at their last screen
     position. )
 method park() {
-    self.reposition(self.park-y, 0) if self.plane;
+    self.reposition(self.park-y, 0);
     self!park-children(@!items.map(*.<root>));
 }
 

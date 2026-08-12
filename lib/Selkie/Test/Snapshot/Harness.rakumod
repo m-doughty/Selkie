@@ -52,6 +52,12 @@ When upstream MoarVM fixes the spesh bug we can drop C<MVM_SPESH_DISABLE>
 but keep the subprocess isolation, since it's also useful for widget-
 test independence in general.
 
+B<Scenarios never touch the real terminal.> Each scenario process
+detaches from its controlling terminal before notcurses init (see
+L<Selkie::Test::Snapshot>), so a run from an interactive shell — or
+under a release tool like C<mi6 release> — cannot hang on terminal
+query replies or churn the terminal's state 60+ times in a row.
+
 =head1 WORKFLOW
 
 =item First run / missing C<.snap>: golden file is created, test passes.
@@ -142,8 +148,12 @@ sub run-snapshots(
         my $name = $script.basename.subst(/\.raku$/, '');
 
         my $proc = run 'raku', |@raku-args, $script.Str, :out, :err, :%env;
+        # Drain stderr concurrently: slurping stdout to completion
+        # first would deadlock if the scenario filled the stderr pipe
+        # buffer (~64KB of diagnostics) while still alive.
+        my $err-drain = start $proc.err.slurp(:close);
         my $stdout = $proc.out.slurp(:close);
-        my $stderr = $proc.err.slurp(:close);
+        my $stderr = await $err-drain;
         my $exit   = $proc.exitcode;
 
         if $exit != 0 {

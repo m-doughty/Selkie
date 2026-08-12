@@ -4,7 +4,7 @@ use lib 'lib';
 use Selkie::Event;
 use Notcurses::Native::Types;
 
-plan 12;
+plan 16;
 
 subtest "Keybind.parse - simple key" => {
     plan 2;
@@ -152,4 +152,69 @@ subtest "Keybind.parse - literal '+' key" => {
     is $ctrl-shift-plus.id, '+'.ord, "ctrl+shift++ id is '+'";
     ok Mod-Ctrl  ∈ $ctrl-shift-plus.modifiers, "ctrl+shift++ has Mod-Ctrl";
     ok Mod-Shift ∈ $ctrl-shift-plus.modifiers, "ctrl+shift++ has Mod-Shift";
+};
+
+# --- from-ncinput: modifier normalisation ----------------------------------
+#
+# Selkie::Event.from-ncinput is the single place raw notcurses input
+# becomes a Selkie event, so it is where the three keyboard encodings
+# are flattened into one modifier Set. The tests below pin the two
+# legacy decodings, because they are invisible in the ncinput
+# `modifiers` bitmask and easy to lose in a refactor.
+
+subtest "from-ncinput - modern modifier bits" => {
+    plan 4;
+    my $ev = Selkie::Event.from-ncinput(
+        Ncinput.new(id => NCKEY_ENTER, modifiers => NCKEY_MOD_ALT));
+    ok Mod-Alt ∈ $ev.modifiers, 'NCKEY_MOD_ALT decoded to Mod-Alt';
+    is $ev.modifiers.elems, 1, 'and nothing else';
+
+    my $both = Selkie::Event.from-ncinput(Ncinput.new(
+        id        => NCKEY_ENTER,
+        modifiers => NCKEY_MOD_ALT +| NCKEY_MOD_SHIFT,
+    ));
+    ok Mod-Alt   ∈ $both.modifiers, 'Alt in a combo';
+    ok Mod-Shift ∈ $both.modifiers, 'Shift in a combo';
+};
+
+subtest "from-ncinput - legacy ESC-prefix Alt" => {
+    plan 4;
+    # Terminals without the kitty protocol / XTMODKEYS send Alt+key as
+    # ESC then key. notcurses folds the pair into one ncinput but
+    # records it only in the deprecated `alt` boolean, leaving the
+    # `modifiers` bitmask at zero (src/lib/automaton.c, escape-root
+    # fallback). Without this normalisation Alt+Enter would be
+    # indistinguishable from a bare Enter on every legacy terminal.
+    my $ev = Selkie::Event.from-ncinput(
+        Ncinput.new(id => NCKEY_ENTER, alt => 1));
+    ok Mod-Alt ∈ $ev.modifiers, 'legacy alt boolean decoded to Mod-Alt';
+    is $ev.modifiers.elems, 1, 'no other modifier fabricated';
+    is $ev.id, NCKEY_ENTER, 'id preserved';
+
+    # Same for a printable key, which is the far more common case.
+    my $alt-x = Selkie::Event.from-ncinput(
+        Ncinput.new(id => 'x'.ord, alt => 1));
+    ok Mod-Alt ∈ $alt-x.modifiers, 'legacy Alt+x decoded';
+};
+
+subtest "from-ncinput - no Alt means no Mod-Alt" => {
+    plan 2;
+    my $ev = Selkie::Event.from-ncinput(Ncinput.new(id => NCKEY_ENTER));
+    nok Mod-Alt ∈ $ev.modifiers, 'bare Enter carries no Alt';
+    is $ev.modifiers.elems, 0, 'no modifiers at all';
+};
+
+subtest "from-ncinput - both encodings match the same keybind" => {
+    plan 3;
+    # The point of normalising: one 'alt+enter' bind fires whatever
+    # the terminal speaks.
+    my $kb = Keybind.parse('alt+enter', -> $ { });
+    my $modern = Selkie::Event.from-ncinput(
+        Ncinput.new(id => NCKEY_ENTER, modifiers => NCKEY_MOD_ALT));
+    my $legacy = Selkie::Event.from-ncinput(
+        Ncinput.new(id => NCKEY_ENTER, alt => 1));
+    ok $kb.matches($modern), 'kitty / XTMODKEYS encoding matches';
+    ok $kb.matches($legacy), 'legacy ESC-prefix encoding matches';
+    nok $kb.matches(Selkie::Event.from-ncinput(Ncinput.new(id => NCKEY_ENTER))),
+        'a bare Enter still does not';
 };

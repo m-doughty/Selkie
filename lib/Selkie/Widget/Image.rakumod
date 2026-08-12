@@ -69,6 +69,39 @@ emit the sprixel. Otherwise, ensure no live blit exists and skip. There
 is no "park" position, no Widget-cache visibility check, no per-Image
 state machine — just a notcurses-driven bounds intersection.
 
+=head2 The two blit paths, and their caches
+
+An Image emits its sprixel through exactly one of two paths, never
+both:
+
+=item B<C<render>> — the ordinary path. Emits the whole picture into a
+blit plane bound to the Image's own plane, and only when the Image is
+fully contained in every ancestor (see below).
+
+=item B<C<render-viewport-crop>> — the hook a row-scrolling container
+(C<Selkie::Widget::ViewportedCardList>) calls to composite a partially
+visible Image. It emits a source crop into a blit plane bound to the
+B<container's> plane, so the container's own clipping applies.
+
+Both paths cache. Each compares the inputs that can change the emitted
+sprixel against the previous successful emit, and returns without
+touching the sprixel when nothing has changed: C<render> diffs live
+notcurses geometry plus cell-pixel dims and the source id;
+C<render-viewport-crop> diffs those plus the caller's crop window (see
+the C<crop-cache-key> sub). This is not merely an optimisation. Tearing
+a sprixel down marks every widget under its screen rect dirty — the
+cells beneath it have to be repainted by whoever owns them — so a
+teardown that only exists to be immediately re-emitted re-dirties the
+widget that asked for the render, and the next frame does it all again.
+
+The corollary is that C<render> leaves a crop-owned blit plane alone.
+For a C<:clip-only> Image the crop path is the sole blit authority; the
+container renders each card and B<then> composites it, so a C<render>
+that tore the sprixel down would undo the previous frame's work on
+every single frame. Teardown still happens on every path that actually
+means it: C<park>, modal occlusion, an unloadable source, C<destroy>,
+and a crop whose cache key changed.
+
 =head2 Why notcurses, not Widget cache, for visibility decisions
 
 Selkie keeps two parallel position states for every widget: the Widget
@@ -86,10 +119,13 @@ cache is fine for everything else.
 
 =head2 Park
 
-C<park> destroys the blit-plane and does nothing else. C<Container.park>
-in the ancestor chain handles moving planes off-screen via its
-reposition cascade; notcurses's C<move_bound_planes> carries the
-Image's plane along with the ancestor moves. When the cascade later
+C<park> destroys the blit-plane and does nothing else — notably it does
+B<not> move the Image's own plane, so unlike every other widget an
+Image's C<is-parked> latch stays clear while its ancestors are parked.
+C<Container.park> in the ancestor chain handles moving planes
+off-screen via its reposition cascade; notcurses's
+C<move_bound_planes> carries the Image's plane along with the ancestor
+moves. When the cascade later
 unparks (e.g., a card scrolls back into view), the dirty-driven render
 walk reaches Image, the visibility check sees the now-on-screen
 notcurses position, and a fresh blit is emitted.
@@ -233,6 +269,30 @@ has UInt $!last-cell-px-x = 0;
     (a 4 MB-vs-4 MB C<eqv> every frame) is exactly the cost this token
     avoids. )
 has Str  $!last-source-id;
+
+#|( Render cache for C<render-viewport-crop>, the counterpart of the
+    C<$!last-*> snapshot C<render> keeps. The crop path is driven by a
+    container that hands us its own geometry, so the cache key is a
+    single token built by C<crop-cache-key> from every input that can
+    change the emitted sprixel; see that sub for the field list and why
+    each one belongs. Cleared by C<destroy-blit-plane> so park,
+    occlusion, and any other teardown re-blit from scratch.
+
+    C<$!last-crop-empty> records that the cached verdict was "the image
+    has scrolled entirely out of the visible window, emit nothing" — a
+    real, cacheable outcome that has no blit-plane to prove it. )
+has Str  $!last-crop-key;
+has Bool $!last-crop-empty = False;
+
+#|( True when the live C<$!blit-plane> was created by
+    C<render-viewport-crop> (bound to the caller's viewport plane)
+    rather than by C<!emit-blit> (bound to our own plane). C<render>
+    uses it to leave the crop path's sprixel alone: for a
+    C<:clip-only> Image the crop path is the sole blit authority, and
+    a render pass that tore its plane down would restart the
+    destroy → C<mark-widgets-in-rect-dirty> → re-render loop the cache
+    exists to stop. )
+has Bool $!blit-from-crop = False;
 
 #|( Identity of the current source. set-file uses the path; set-rgba
     uses the caller's C<:id> (a stable token like C<"frame-42">) or,
@@ -543,6 +603,9 @@ method destroy-blit-plane(--> Nil) {
     $!last-source-id = Str;
     $!last-cell-px-y = 0;
     $!last-cell-px-x = 0;
+    $!last-crop-key   = Str;
+    $!last-crop-empty = False;
+    $!blit-from-crop  = False;
 
     # Mark every widget whose plane intersects the now-destroyed
     # sprixel's screen rect as dirty so they repaint their cells.
@@ -572,7 +635,11 @@ method destroy-blit-plane(--> Nil) {
     chain sees the off-screen notcurses position, and the emit is
     skipped. When ancestors unpark (e.g., a card scrolls back into
     view), the dirty cascade fires again, the visibility check sees
-    the on-screen notcurses position, and a fresh blit emits. )
+    the on-screen notcurses position, and a fresh blit emits.
+
+    The park latch is set explicitly rather than through a reposition,
+    for the same reason: moving our own plane would fight the ancestor
+    cascade. See C<Selkie::Widget.is-parked>. )
 method park() {
     self!debug-log("park");
     self.destroy-blit-plane;
@@ -659,7 +726,17 @@ method render() {
     if $!clip-only {
         $trace-exit = 'clip-only-defer';
         self!debug-log("render-clip-only-defer");
-        self!ensure-no-blit;
+        # Tear down only a blit WE created. A crop-owned plane is the
+        # canonical sprixel for a clip-only Image and its geometry is
+        # the container's business, not ours: destroying it here would
+        # force render-viewport-crop to re-create it on the same frame,
+        # and the destroy's mark-widgets-in-rect-dirty would re-dirty
+        # the card that just rendered — the self-sustaining teardown
+        # loop that made idle frames cost 250ms+ in a consumer app. The
+        # crop path's own cache diff decides when the sprixel actually
+        # needs replacing; park / occlusion / destroy still tear it
+        # down through destroy-blit-plane as before.
+        self!ensure-no-blit unless $!blit-from-crop;
         self.clear-dirty;
         return;
     }
@@ -791,8 +868,6 @@ method render-viewport-crop(
     return False unless $!loaded;
     $trace-exit = 'start';
 
-    self.destroy-blit-plane;
-
     my $nc = ncplane_notcurses($parent-plane);
     my $pixel-impl = notcurses_check_pixel_support($nc);
     my $blitter = $pixel-impl > 0 ?? NCBLIT_PIXEL
@@ -804,6 +879,39 @@ method render-viewport-crop(
     ncplane_pixel_geom($parent-plane, $pxy, $pxx, $cdy, $cdx, $bmy, $bmx);
     my UInt $cell-px-y = $cdy.UInt max 1;
     my UInt $cell-px-x = $cdx.UInt max 1;
+
+    # Cache diff, the crop-path counterpart of render's :711-725 check.
+    # Everything downstream of here is a pure function of these inputs
+    # plus the loaded visual, so an unchanged key means an unchanged
+    # sprixel — and re-emitting an unchanged sprixel is not free: the
+    # teardown half walks every widget tree (see
+    # Selkie::Tree::mark-widgets-in-rect-dirty) and re-dirties the very
+    # card that asked us to render.
+    my Str $key = crop-cache-key(
+        parent-plane => plane-address($parent-plane),
+        source-id    => $!source-id,
+        clip-only    => $!clip-only,
+        self-rows    => self.rows,   self-cols  => self.cols,
+        cell-px-y    => $cell-px-y,  cell-px-x  => $cell-px-x,
+        dest-y       => $dest-y,     dest-x     => $dest-x,
+        source-row   => $source-row, source-col => $source-col,
+        rows         => $rows,       cols       => $cols,
+        pixel-impl   => $pixel-impl.Int,
+    );
+    if $!last-crop-key.defined && $key eq $!last-crop-key
+       && ($!blit-plane.defined || $!last-crop-empty) {
+        self!debug-log("render-viewport-crop-cache-hit");
+        self.clear-dirty;
+        $trace-exit = 'cache-hit';
+        return True;
+    }
+
+    # Miss: drop the cached verdict before doing anything destructive so
+    # a mid-way bail (failed plane create) can't leave a key claiming a
+    # blit that isn't there.
+    $!last-crop-key   = Str;
+    $!last-crop-empty = False;
+    self.destroy-blit-plane;
 
     my $geom = Ncvgeom.new;
     my $probe = NcvisualOptions.new(scaling => NCSCALE_SCALE, :$blitter);
@@ -844,10 +952,15 @@ method render-viewport-crop(
 
         unless %r {
             # Image is entirely outside the visible viewport — emit
-            # nothing. The destroy-blit-plane at the top of the method
-            # already tore down any previous frame's blit-plane.
+            # nothing. The cache-miss teardown above already removed any
+            # previous frame's blit-plane. "Emit nothing" is a genuine
+            # verdict about these inputs, so it gets cached too:
+            # otherwise a fully-scrolled-off image re-runs the rescale +
+            # geom probe on every frame it stays off-screen.
             $!last-rows = 0;
             $!last-cols = 0;
+            $!last-crop-key   = $key;
+            $!last-crop-empty = True;
             self.clear-dirty;
             $trace-exit = 'outside';
             return True;
@@ -897,6 +1010,7 @@ method render-viewport-crop(
     $!blit-plane = ncplane_create($parent-plane, $opts);
     $trace-exit = 'create-plane-failed';
     return True without $!blit-plane;
+    $!blit-from-crop = True;
     $trace-exit = 'blit';
 
     my $vopts = NcvisualOptions.new(
@@ -932,6 +1046,7 @@ method render-viewport-crop(
 
     $!last-rows = 0;
     $!last-cols = 0;
+    $!last-crop-key = $key;
     self.clear-dirty;
     $trace-exit = 'done';
     True;
@@ -1034,6 +1149,7 @@ method !emit-blit(--> Nil) {
         rows => $img-rows, cols => $img-cols,
     );
     $!blit-plane = ncplane_create(self.plane, $opts);
+    $!blit-from-crop = False;
 
     my $vopts = NcvisualOptions.new(scaling => NCSCALE_SCALE, :$blitter);
     $vopts.set-plane($!blit-plane);
@@ -1142,6 +1258,63 @@ sub effective-screen-rect-for(Selkie::Widget $w --> Selkie::EffectiveBounds) is 
         rows  => (($bottom - $top) max 0).UInt,
         cols  => (($right  - $left) max 0).UInt,
     );
+}
+
+#|( The numeric address behind a notcurses plane handle. C<NcplaneHandle>
+    is a C<CPointer> repr, so two handles onto the same plane are
+    distinct Raku objects and C<===> can't compare them — the address is
+    the only stable identity. Returns 0 for an undefined handle. )
+sub plane-address(NcplaneHandle $p --> Int) is export {
+    return 0 without $p;
+    nativecast(Pointer, $p).Int;
+}
+
+#|( Build the render cache token for C<Image.render-viewport-crop>.
+
+    The crop path's output is a pure function of the caller's viewport
+    geometry, the widget's own cell rect, the terminal's cell-pixel
+    geometry, and the loaded source — so a token over exactly those
+    inputs is a sound "nothing to do" test. Field by field:
+
+    =item B<parent-plane> — the blit plane is created bound to it, so a
+      different plane means a different sprixel parent even at identical
+      relative coordinates. Pass an address (see C<plane-address>), not
+      a handle.
+    =item B<source-id> — the render-cache identity of the picture. Never
+      the pixel bytes; see the C<$!last-source-id> notes.
+    =item B<clip-only> — selects between two entirely different blit
+      parameter derivations.
+    =item B<self-rows> / B<self-cols> — the widget's own cell rect feeds
+      both derivations (image centering, source-pixel scaling).
+    =item B<cell-px-y> / B<cell-px-x> — a font zoom changes the pixel
+      size of the emit without moving a single cell.
+    =item B<dest-y> / B<dest-x> / B<source-row> / B<source-col> /
+      B<rows> / B<cols> — the caller's crop window.
+    =item B<pixel-impl> — selects the blitter and the sixel row
+      granularity cap.
+
+    Exported so the test suite can pin the invalidation matrix without
+    a notcurses context. )
+sub crop-cache-key(
+    Int  :$parent-plane!,
+    Str  :$source-id,
+    Bool :$clip-only!,
+    UInt :$self-rows!,  UInt :$self-cols!,
+    UInt :$cell-px-y!,  UInt :$cell-px-x!,
+    Int  :$dest-y!,     Int  :$dest-x!,
+    Int  :$source-row!, Int  :$source-col!,
+    UInt :$rows!,       UInt :$cols!,
+    Int  :$pixel-impl!,
+    --> Str
+) is export {
+    # NUL joins for the same reason Store's path-key uses it: source-id
+    # is caller-supplied and must not be able to forge a key boundary.
+    (
+        $parent-plane, ($source-id // ''), ($clip-only ?? 1 !! 0),
+        $self-rows, $self-cols, $cell-px-y, $cell-px-x,
+        $dest-y, $dest-x, $source-row, $source-col,
+        $rows, $cols, $pixel-impl,
+    ).join("\0");
 }
 
 #|( Pure math for C<Image.render-viewport-crop>'s C<:clip-only> path.

@@ -18,6 +18,7 @@ unit role Selkie::App::Internal::ScreenModalLifecycle;
 use Selkie::Container;
 use Selkie::ScreenManager;
 use Selkie::Theme;
+use Selkie::Trace;
 use Selkie::Widget;
 use Selkie::Widget::Modal;
 
@@ -95,6 +96,23 @@ method !switch-screen(Str:D $name --> Nil) {
     my $old-root = self!active-root;
     my $old-name = $!screen-manager.active-screen;
 
+    # The whole swap is one span. Parking the outgoing screen tears down
+    # every sprixel in it, and each teardown walks the widget trees
+    # (Selkie::Tree), so this is where a screen swap's cost actually
+    # lives — invisible from `ui.input.dispatch` alone, which is what
+    # made a 295ms close-frame a black box in the 2026-08 capture.
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('screen.switch', cat => 'ui',
+            args => %(from => ($old-name // ''), to => $name,
+                      rows => $rows, cols => $cols))
+        !! Nil;
+    my Str $trace-exit = 'switched';
+    LEAVE {
+        $span.finish(exit => $trace-exit,
+            subscriptions => (self.store.defined
+                ?? self.store.subscription-count !! -1)) with $span;
+    }
+
     self!remember-screen-focus($old-name, $old-root);
 
     $!screen-manager.switch-to($name);
@@ -108,6 +126,7 @@ method !switch-screen(Str:D $name --> Nil) {
         $new-root.resize($rows, $cols);
         $new-root.mark-dirty;
     }
+    $trace-exit = 'same-screen' if $old-root && $old-root === $new-root;
 
     self!restore-screen-focus($name, $new-root);
 }

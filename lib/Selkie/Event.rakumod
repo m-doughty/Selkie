@@ -89,6 +89,21 @@ if $ev.id == NCKEY_ENTER && $ev.has-modifier(Mod-Ctrl) {
 
 =end code
 
+Modifiers are normalised across keyboard encodings before they reach
+you, so the test above means the same thing on every terminal:
+
+=item Terminals speaking the B<kitty keyboard protocol> (kitty, foot, ghostty, WezTerm, recent Alacritty) report every modifier explicitly, including on C<Enter>, C<Tab> and C<Escape>.
+=item Terminals speaking B<XTMODKEYS> / xterm's C<modifyOtherKeys> report them through C<CSI 27;mod;key~>.
+=item B<Legacy> terminals transmit Alt+I<key> as an C<Escape> prefix and Ctrl+I<letter> as a C<0x01>..C<0x1a> control code. Both are decoded back into C<Mod-Alt> / C<Mod-Ctrl> here, so C<has-modifier> answers the same question either way.
+
+The one thing legacy encodings B<cannot> express is a modifier on a key
+that already has a control code of its own — Shift+Enter and Ctrl+Enter
+are indistinguishable from a plain C<Enter> on such terminals, because
+the terminal sends the identical byte. Alt+Enter I<is> distinguishable
+(it is C<ESC> C<CR>), which makes Alt the modifier to reach for when a
+widget needs a chord on C<Enter> that works everywhere — see
+L<Selkie::Widget::MultiLineInput>'s C<enter-submits> mode.
+
 =head2 Mouse events
 
 For mouse events, C<id> is one of the C<NCKEY_SCROLL_UP>, C<NCKEY_BUTTON1>,
@@ -216,8 +231,9 @@ method has-any-modifier(--> Bool) {
     Called by C<Selkie::App> inside the event loop — you don't normally
     call this yourself. Handles: resize detection, mouse vs key
     classification, modifier bit decoding, effective character resolution
-    for Shift + key combos, and legacy Ctrl+A..Z control-code remapping
-    for terminals without the kitty keyboard protocol. )
+    for Shift + key combos, legacy Ctrl+A..Z control-code remapping and
+    legacy ESC-prefix Alt for terminals without the kitty keyboard
+    protocol. )
 method from-ncinput(Ncinput $ni --> Selkie::Event) {
     my $id = $ni.id;
 
@@ -235,6 +251,19 @@ method from-ncinput(Ncinput $ni --> Selkie::Event) {
     @mods.push(Mod-Super) if $mod-bits +& NCKEY_MOD_SUPER;
     @mods.push(Mod-Hyper) if $mod-bits +& NCKEY_MOD_HYPER;
     @mods.push(Mod-Meta)  if $mod-bits +& NCKEY_MOD_META;
+
+    # Legacy ESC-prefix Alt. Terminals without the kitty keyboard
+    # protocol (and without xterm's modifyOtherKeys / XTMODKEYS)
+    # transmit Alt+X as the two bytes ESC then X. notcurses coalesces
+    # that pair into a single ncinput when both bytes arrive in one
+    # read — but records the fact only in the deprecated `alt`
+    # boolean: the escape-root fallback in its input automaton sets
+    # `ni->alt = true` and leaves the `modifiers` bitmask at zero.
+    # Fold it in here, at the one place raw input becomes a
+    # Selkie::Event, so every consumer downstream — widget
+    # handle-event branches, Keybind.matches — sees one normalised
+    # Mod-Alt no matter which encoding the terminal used.
+    @mods.push(Mod-Alt) if $ni.alt != 0 && !($mod-bits +& NCKEY_MOD_ALT);
 
     my $char = Str;
     my $resolved-id = $id;

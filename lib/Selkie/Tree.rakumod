@@ -39,9 +39,19 @@ a circular import on Selkie::App while still letting them participate
 in app-level coordination (cell cleanup after sprixel destroy, modal
 occlusion checks, etc.).
 
+C<mark-widgets-in-rect-dirty> walks whole trees, so it is written to
+stay cheap on the trees it actually meets: it prunes any subtree whose
+root is parked (see C<Selkie::Widget.is-parked> — notcurses carries
+bound child planes with their parent, so a parked subtree owns no
+on-screen cells), and it duck-types C<children> / C<content> through
+C<nqp::can>. Both details matter for correctness as much as speed; see
+the sub's own documentation.
+
 =end pod
 
 unit module Selkie::Tree;
+
+use nqp;
 
 # --- Tree-roots provider --------------------------------------------------
 #
@@ -111,8 +121,27 @@ sub widget-occluded-by-active-modal(Mu $widget --> Bool) is export {
     removed sprixel may belong to a widget that has nothing else
     changing this frame, so without an explicit dirty mark the widget
     won't repaint and the cells will continue to show whatever was
-    cached pre-sprixel-removal. Cheap walk; called once per blit
-    teardown. )
+    cached pre-sprixel-removal. Called once per blit teardown.
+
+    Two properties keep this affordable on the trees it actually runs
+    against (a long chat transcript in a consumer app is ~10k widgets):
+
+    =item B<Parked subtrees are pruned.> A widget whose C<is-parked>
+      latch is set has been moved to C<park-y>, and notcurses carries
+      every bound descendant plane along with it — so neither it nor
+      anything beneath it owns an on-screen cell, and none of them can
+      intersect an on-screen rect. Skipping the subtree is not an
+      approximation. It also breaks a feedback loop: without the prune,
+      tearing a sprixel down re-dirties the parked cards whose stale
+      C<abs-y> still overlaps the rect, which re-renders them, which
+      tears more sprixels down.
+    =item B<Capability tests go through C<nqp::can>.> C<children> and
+      C<content> are duck-typed here on purpose — C<Selkie::Widget::CardList>
+      and C<ViewportedCardList> expose C<children> without composing
+      C<Selkie::Container>, so a C<~~ Selkie::Container> test would walk
+      past every card in the list. C<nqp::can> answers the same question
+      as C<.^can> from the method cache, without building the candidate
+      list C<.^can> returns. )
 sub mark-widgets-in-rect-dirty(
     Int  :$abs-y!,
     Int  :$abs-x!,
@@ -126,23 +155,30 @@ sub mark-widgets-in-rect-dirty(
 
     sub visit($w) {
         return without $w;
+        # Parked: off-screen along with its whole subtree. Nothing to
+        # dirty here and nothing to recurse into.
+        return if $w.is-parked;
         # Rectangles overlap iff
         #   !(a.right <= b.left || b.right <= a.left ||
         #     a.bottom <= b.top  || b.bottom <= a.top)
-        my Int $w-bottom = $w.abs-y + $w.rows.Int;
-        my Int $w-right  = $w.abs-x + $w.cols.Int;
+        my Int $w-abs-y  = $w.abs-y;
+        my Int $w-abs-x  = $w.abs-x;
+        my Int $w-bottom = $w-abs-y + $w.rows.Int;
+        my Int $w-right  = $w-abs-x + $w.cols.Int;
         my Bool $intersects = !(
                $w-right     <= $abs-x
-            || $rect-right  <= $w.abs-x
+            || $rect-right  <= $w-abs-x
             || $w-bottom    <= $abs-y
-            || $rect-bottom <= $w.abs-y
+            || $rect-bottom <= $w-abs-y
         );
         $w.mark-dirty if $intersects && !$w.is-dirty;
-        if $w.^can('children') {
-            visit($_) for $w.children;
+        my $obj := nqp::decont($w);
+        if nqp::can($obj, 'children') {
+            my $kids := $w.children;
+            visit($_) for $kids;
         }
-        if $w.^can('content') {
-            my $c = $w.content;
+        if nqp::can($obj, 'content') {
+            my $c := $w.content;
             visit($c) if $c.defined;
         }
     }

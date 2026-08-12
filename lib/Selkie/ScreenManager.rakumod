@@ -64,6 +64,13 @@ $app.screen-manager.remove-screen('main');
 
 =end code
 
+C<remove-screen> unsubscribes the screen's entire widget tree from the
+store before destroying it, so a build-screen / remove-screen cycle
+leaves the store's subscription count exactly where it started. Check
+it with C<$app.store.subscription-count> either side of the cycle if
+you are chasing a leak; a rising count means something in your tree
+holds children somewhere neither C<children> nor C<content> reaches.
+
 =head1 SEE ALSO
 
 =item L<Selkie::App> — wraps C<ScreenManager> with higher-level conveniences
@@ -74,6 +81,7 @@ unit class Selkie::ScreenManager;
 
 use Selkie::Widget;
 use Selkie::Container;
+use Selkie::Trace;
 
 has %!screens;
 has Str $!active-name;
@@ -88,13 +96,31 @@ method add-screen(Str:D $name, Selkie::Container $root) {
 }
 
 #|( Remove a registered screen by name. Fails if the screen is currently
-    active — switch to another screen first. Destroys the screen's root
-    widget tree. )
+    active — switch to another screen first. Unsubscribes the screen's
+    entire widget tree from the store, then destroys it.
+
+    The explicit C<unsubscribe-subtree> is load-bearing, not belt-and-
+    braces. C<destroy> cascades through whatever each container's own
+    C<destroy> reaches, and the widgets that hold children outside
+    C<@!children> — C<CardList>'s cards, C<Border>/C<Modal>'s content —
+    are exactly the ones a naive cascade misses, so their subscriptions
+    used to outlive the screen (measured at ~7 leaked subscriptions per
+    editor open/close cycle in a consumer app, each one paying pull-check
+    cost on every subsequent tick, forever). C<unsubscribe-subtree>
+    walks C<children> B<and> C<content> from the root, so it reaches
+    them regardless of how each container tears itself down. )
 method remove-screen(Str:D $name) {
     fail "Cannot remove active screen" if $name eq ($!active-name // '');
     fail "Screen '$name' does not exist" unless %!screens{$name}:exists;
-    %!screens{$name}.destroy;
+    my $span = Selkie::Trace.enabled
+        ?? Selkie::Trace.start('screen.remove', cat => 'ui',
+            args => %(screen => $name, screens => %!screens.elems))
+        !! Nil;
+    my $root = %!screens{$name};
+    $root.unsubscribe-subtree;
+    $root.destroy;
     %!screens{$name}:delete;
+    $span.finish(screens => %!screens.elems) with $span;
 }
 
 #|( Make the named screen active. Marks its root dirty so it re-renders.
@@ -149,9 +175,15 @@ method handle-resize(UInt $rows, UInt $cols) {
 }
 
 #| Destroy every registered screen and clear the active screen reference.
-#| Called automatically by C<Selkie::App.shutdown>.
+#| Called automatically by C<Selkie::App.shutdown>. Unsubscribes each
+#| tree first, for the same reason C<remove-screen> does — a
+#| subscription that outlives its widget's plane can be fired by a
+#| store tick racing shutdown.
 method destroy() {
-    .destroy for %!screens.values;
+    for %!screens.values -> $root {
+        $root.unsubscribe-subtree;
+        $root.destroy;
+    }
     %!screens = ();
     $!active-name = Str;
 }

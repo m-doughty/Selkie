@@ -85,6 +85,16 @@ if $ev.id == NCKEY_ENTER && $ev.has-modifier(Mod-Ctrl) {
 }
 ```
 
+Modifiers are normalised across keyboard encodings before they reach you, so the test above means the same thing on every terminal:
+
+  * Terminals speaking the **kitty keyboard protocol** (kitty, foot, ghostty, WezTerm, recent Alacritty) report every modifier explicitly, including on `Enter`, `Tab` and `Escape`.
+
+  * Terminals speaking **XTMODKEYS** / xterm's `modifyOtherKeys` report them through `CSI 27;mod;key~`.
+
+  * **Legacy** terminals transmit Alt+*key* as an `Escape` prefix and Ctrl+*letter* as a `0x01`..`0x1a` control code. Both are decoded back into `Mod-Alt` / `Mod-Ctrl` here, so `has-modifier` answers the same question either way.
+
+The one thing legacy encodings **cannot** express is a modifier on a key that already has a control code of its own — Shift+Enter and Ctrl+Enter are indistinguishable from a plain `Enter` on such terminals, because the terminal sends the identical byte. Alt+Enter *is* distinguishable (it is `ESC` `CR`), which makes Alt the modifier to reach for when a widget needs a chord on `Enter` that works everywhere — see [Selkie::Widget::MultiLineInput](Selkie--Widget--MultiLineInput.md)'s `enter-submits` mode.
+
 Mouse events
 ------------
 
@@ -199,7 +209,7 @@ method from-ncinput(
 ) returns Selkie::Event
 ```
 
-Build a `Selkie::Event` from a raw notcurses `Ncinput` struct. Called by `Selkie::App` inside the event loop — you don't normally call this yourself. Handles: resize detection, mouse vs key classification, modifier bit decoding, effective character resolution for Shift + key combos, and legacy Ctrl+A..Z control-code remapping for terminals without the kitty keyboard protocol.
+Build a `Selkie::Event` from a raw notcurses `Ncinput` struct. Called by `Selkie::App` inside the event loop — you don't normally call this yourself. Handles: resize detection, mouse vs key classification, modifier bit decoding, effective character resolution for Shift + key combos, legacy Ctrl+A..Z control-code remapping and legacy ESC-prefix Alt for terminals without the kitty keyboard protocol.
 
 Keybind
 =======

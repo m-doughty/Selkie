@@ -20,13 +20,18 @@ my $area = Selkie::Widget::MultiLineInput.new(
 $area.on-submit.tap: -> $text { send-message($text); $area.clear };
 $area.on-change.tap: -> $text { save-draft($text) };
 
+# ...or the chat binding: Enter sends, Alt+Enter breaks the line
+$area.enter-submits = True;
+
 =end code
 
 =head1 DESCRIPTION
 
 A multi-line text area with word-wrapping, a 2D cursor, and dynamic
-height that grows as the user types (up to C<max-lines>). Plain C<Enter>
-inserts a newline; C<Ctrl+Enter> submits.
+height that grows as the user types (up to C<max-lines>). By default
+plain C<Enter> inserts a newline and C<Ctrl+Enter> submits; set
+C<enter-submits> to swap that round for chat-style composition — see
+B<Submit-key modes> below.
 
 The height auto-adjusts via C<desired-height>: if you pass
 C<sizing => Sizing.fixed(1)>, the parent layout sees the widget's
@@ -37,6 +42,72 @@ use this from store subscriptions to avoid feedback loops. Both
 C<set-text> and C<set-text-silent> normalise CRLF and lone CR to LF
 before splitting, so text loaded from Windows-authored files (e.g.
 CCv3 cards) does not strand a C<\r> inside each line.
+
+=head2 Submit-key modes
+
+The C<enter-submits> attribute (default C<False>) picks which of the
+two conventions the widget follows. It is a plain writable attribute,
+so an app can bind it to a user preference and flip it at runtime.
+
+B<Default> — C<enter-submits> is C<False>, the editor convention:
+
+=begin table
+Key             | Effect
+================|===============================================
+Enter           | insert a newline
+Shift+Enter     | insert a newline
+Alt+Enter       | insert a newline
+Ctrl+Enter      | SUBMIT — emit the buffer on on-submit
+=end table
+
+B<Chat mode> — C<enter-submits> is C<True>:
+
+=begin table
+Key             | Effect
+================|===============================================
+Enter           | SUBMIT — emit the buffer on on-submit
+Alt+Enter       | insert a newline (the portable one)
+Shift+Enter     | insert a newline, where the terminal reports it
+Ctrl+Enter      | insert a newline, where the terminal reports it
+=end table
+
+In both modes the newline path replaces the active selection first,
+exactly as typing a character does, and the keystroke is always
+consumed — it never bubbles to a parent or to a global keybind.
+Submitting emits the buffer verbatim (logical lines joined with C<\n>)
+and does B<not> clear the buffer; do that yourself in the tap, as the
+example below does, so a failed send can keep the user's text.
+
+=head3 Why Alt+Enter is the portable newline
+
+A terminal can only report a modifier on C<Enter> if its keyboard
+encoding has room to say so. Three encodings are in play:
+
+=item The B<kitty keyboard protocol> (kitty, foot, ghostty, WezTerm, recent Alacritty) reports Shift, Ctrl and Alt on every key, C<Enter> included.
+=item B<XTMODKEYS> / xterm's C<modifyOtherKeys> does the same through C<CSI 27;mod;13~>.
+=item B<Legacy> encodings have no room at all: C<Enter> is the single byte C<CR>, and there is no way to decorate it. Shift+Enter and Ctrl+Enter arrive as an undecorated C<CR> — byte-identical to a plain C<Enter>.
+
+Alt is the exception, because legacy terminals express it structurally
+rather than in a modifier field: Alt+I<key> is transmitted as C<Escape>
+followed by I<key>, so Alt+Enter is C<ESC> C<CR> — two bytes, plainly
+distinct from a bare C<CR>. L<Selkie::Event> decodes that prefix form
+back into C<Mod-Alt> alongside the two modern encodings, so
+C<Alt+Enter> reaches this widget as an Alt-modified C<Enter> on all
+three.
+
+That is why C<Alt+Enter> is the newline binding worth putting in your
+UI's help text. C<Shift+Enter> and C<Ctrl+Enter> are listed as aliases
+for the terminals that can report them; on the terminals that cannot,
+they arrive as a plain C<Enter> and therefore submit. That degradation
+is intentional and unavoidable — it is a property of the wire format,
+not of this widget — and it is precisely why Alt+Enter exists as the
+guaranteed escape hatch.
+
+(One legacy caveat worth knowing: because Alt is an C<Escape> prefix
+there, the terminal only distinguishes Alt+Enter from "pressed Escape,
+then pressed Enter" by whether the two bytes arrive together. Some
+terminals also need Alt-as-Meta turning on before they send the prefix
+at all — macOS Terminal.app's I<Use Option as Meta key>, for instance.)
 
 =head2 Mouse and selection
 
@@ -69,10 +140,49 @@ $compose.on-submit.tap: -> $text {
 
 =end code
 
+=head2 Chat compose area with Enter-to-send
+
+Same widget, chat binding: C<Enter> sends and C<Alt+Enter> starts a new
+paragraph. Note that the placeholder advertises C<Alt+Enter> rather
+than C<Shift+Enter> — see B<Why Alt+Enter is the portable newline>.
+
+=begin code :lang<raku>
+
+my $compose = Selkie::Widget::MultiLineInput.new(
+    sizing        => Sizing.fixed(1),
+    max-lines     => 5,
+    enter-submits => True,
+    placeholder   => 'Type a message — Enter to send, Alt+Enter for a new line',
+);
+$compose.on-submit.tap: -> $text {
+    if $text.trim.chars > 0 {
+        $app.store.dispatch('chat/send', :$text);
+        $compose.clear;
+    }
+};
+
+=end code
+
+Flipping the mode at runtime is just an assignment — the next
+keystroke picks it up, and any text already in the buffer is
+untouched:
+
+=begin code :lang<raku>
+
+$app.store.subscribe(-> %s { %s<settings><enter-sends> }, -> $on {
+    $compose.enter-submits = $on;
+    $compose.placeholder = $on
+        ?? 'Enter to send, Alt+Enter for a new line'
+        !! 'Ctrl+Enter to send';
+});
+
+=end code
+
 =head1 SEE ALSO
 
 =item L<Selkie::Widget::TextInput> — single-line variant
 =item L<Selkie::Widget::TextStream> — append-only log (no editing)
+=item L<Selkie::Event> — how modifiers are normalised across keyboard encodings, which is what makes C<Alt+Enter> portable
 
 =end pod
 
@@ -94,6 +204,17 @@ has UInt $!cursor-row = 0;
 has UInt $!cursor-col = 0;
 has UInt $!scroll-y = 0;          # vertical scroll (visual rows)
 has UInt $.max-lines = 6;
+
+#|( Opt-in chat-style submit binding. C<False> (the default) keeps the
+    editor convention: C<Enter> inserts a newline and C<Ctrl+Enter>
+    emits on C<on-submit>. C<True> inverts it: a bare C<Enter> submits
+    and C<Alt+Enter> (portably), C<Shift+Enter> or C<Ctrl+Enter> (where
+    the terminal distinguishes them) insert a newline. Writable, so an
+    app can wire it to a user preference at runtime — see the pod's
+    B<Submit-key modes> section for the full key table and the
+    portability rationale. )
+has Bool $.enter-submits is rw = False;
+
 has Str $.placeholder is rw = '';
 has Bool $!focused = False;
 has Supplier $!submit-supplier = Supplier.new;
@@ -350,9 +471,11 @@ method !load-text(Str:D $t) {
 #| Empty the buffer. Equivalent to C<set-text('')>.
 method clear() { self.set-text('') }
 
-#| Supply that emits the current buffer when the user presses
-#| Ctrl+Enter (Enter inserts a newline). Apps that want plain Enter
-#| as submit register their own keybind and call C<text> directly.
+#|( Supply that emits the current buffer when the user presses the
+    submit key — C<Ctrl+Enter> by default, or a bare C<Enter> when
+    C<enter-submits> is set. The emitted value is C<text>, the logical
+    lines joined with C<\n>; the buffer is left untouched, so the tap
+    decides whether to C<clear> it. )
 method on-submit(--> Supply) { $!submit-supplier.Supply }
 
 #| Supply that emits the new buffer contents on every user-driven edit
@@ -583,17 +706,23 @@ method handle-event(Selkie::Event $ev --> Bool) {
     my $shift = $ev.has-modifier(Mod-Shift);
     my $ctrl  = $ev.has-modifier(Mod-Ctrl);
 
-    # Ctrl+Enter submits; plain Enter inserts newline (replacing
-    # selection if any).
+    # Enter. Default mode: Ctrl+Enter submits, everything else
+    # inserts a newline. With $!enter-submits the sense inverts to the
+    # chat convention: a bare Enter sends, and a modified Enter —
+    # Alt, Shift or Ctrl — inserts. Either way the newline path
+    # replaces the selection first, and either way the keystroke is
+    # consumed rather than bubbled.
     if $ev.id == NCKEY_ENTER {
-        if $ctrl {
-            $!submit-supplier.emit(self.text);
-            return True;
-        } else {
+        my Bool $newline = $!enter-submits
+            ?? ($ctrl || $shift || $ev.has-modifier(Mod-Alt))
+            !! !$ctrl;
+        if $newline {
             self!delete-selection;
             self!insert-newline;
-            return True;
+        } else {
+            $!submit-supplier.emit(self.text);
         }
+        return True;
     }
 
     # Ctrl-chord shortcuts that own selection / copy / cut. Handled

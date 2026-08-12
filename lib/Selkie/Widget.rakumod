@@ -141,6 +141,25 @@ The public API is organised into three buckets.
 =item C<init-plane>, C<adopt-plane> — called by layout containers
 =item C<mark-dirty>, C<clear-dirty> — called by the render cycle
 =item C<set-viewport> — called by parent layouts
+=item C<reposition> — called by parent layouts; it is also where the C<is-parked> latch is maintained
+
+=head2 Parking
+
+C<park> moves a widget's plane to C<park-y> (10,000 rows down, far past
+any real terminal) so notcurses clips it away while its state survives
+intact — that's how screen swaps and off-screen list cards work.
+Containers override C<park> to recurse; widgets holding native
+resources whose visibility does not follow plane position (notably
+L<Selkie::Widget::Image>'s sprixel) override it to release them.
+
+C<is-parked> reports the latch, maintained by C<reposition> /
+C<init-plane> / C<adopt-plane>. Because notcurses carries bound child
+planes along with their parent, a parked widget's whole subtree is
+off-screen whatever each descendant's own latch says — which is what
+makes it a sound prune point for tree walks that only care about
+on-screen widgets. It is B<not> a general visibility test: an unparked
+widget can still be clipped away by an ancestor. Use C<effective-bounds>
+for that.
 
 =head2 Alpha and the plane base
 
@@ -377,6 +396,15 @@ method render() {
 
 =end code
 
+Subscriptions are released for you on the usual teardown routes:
+C<destroy> unsubscribes the widget (from C<!destroy-plane>, the
+universal chokepoint), and C<Selkie::Container.remove> / C<.clear>
+unsubscribe the removed child's whole subtree first. If you tear a
+subtree down some other way — you built it yourself and are about to
+drop it, or you are a container-like widget with your own destroy
+route — call C<unsubscribe-subtree> on its root before destroying, and
+subscriptions cannot outlive the planes they would render into.
+
 =head1 SEE ALSO
 
 =item L<Selkie::Container> — for widgets that hold children
@@ -430,6 +458,22 @@ has Int $!abs-y = 0;
 has Int $!abs-x = 0;
 has UInt $!viewport-rows = 0;
 has UInt $!viewport-cols = 0;
+
+#|( Park latch, maintained by C<reposition> / C<init-plane> /
+    C<adopt-plane>: True from the moment the widget is moved to C<park-y>
+    or beyond, False again as soon as anything moves it back into the
+    parent's coordinate space. B<Not> a second source of truth for
+    position — it's a cheap restatement of "C<$!y> is at or past the park
+    line" so tree walks can skip whole off-screen subtrees without
+    re-deriving that per node.
+
+    Note that C<abs-y> deliberately does B<not> track parking: parking is
+    a plane move, and the layout pass that would refresh C<abs-y> is
+    exactly the pass a parked widget doesn't get. That asymmetry is why
+    a parked card keeps stale on-screen C<abs-y> coordinates, and why a
+    rect walk that trusts them alone dirties widgets that own no cells.
+    See C<is-parked>. )
+has Bool $!parked = False;
 
 #| How this widget wants to be sized by its parent layout. See
 #| L<Selkie::Sizing>: C<Sizing.fixed($n)>, C<Sizing.percent($n)>, or
@@ -551,6 +595,29 @@ method viewport-rows(--> UInt) { $!viewport-rows }
 
 #| Number of columns actually visible on screen. See C<viewport-rows>.
 method viewport-cols(--> UInt) { $!viewport-cols }
+
+#|( True when this widget has been moved to (or past) C<park-y> and
+    nothing has moved it back — i.e. C<park> was called and no
+    subsequent C<reposition> / C<init-plane> / C<adopt-plane> re-placed
+    it.
+
+    Because notcurses carries bound child planes along with their
+    parent, a parked widget's B<entire subtree> is off-screen regardless
+    of each descendant's own latch, so this is a sound prune point for
+    tree walks that only care about on-screen widgets (see
+    C<Selkie::Tree>'s C<mark-widgets-in-rect-dirty>).
+
+    One deliberate exception: L<Selkie::Widget::Image> overrides C<park>
+    to tear its sprixel down and B<not> move its own plane (its
+    ancestors' cascade carries it), so an Image's own latch stays clear
+    while parked. That costs nothing — an Image is a leaf, and the
+    ancestor that did move is where the prune happens.
+
+    Do not use it as a visibility test in a renderer: a widget can be
+    unparked and still be clipped away by an ancestor. For that question
+    use C<effective-bounds> (or, for sprixels, live notcurses geometry —
+    see L<Selkie::Widget::Image>). )
+method is-parked(--> Bool) { $!parked }
 
 #|( Compute this widget's L<Selkie::EffectiveBounds> — the rectangular
     intersection of its plane with every ancestor's plane and the
@@ -1127,6 +1194,45 @@ method set-store($store) {
     self.on-store-attached($store) if self.can('on-store-attached');
 }
 
+#|( Drop every store subscription held by this widget B<and its entire
+    subtree>, without destroying anything. Call it immediately before
+    tearing a subtree down when the teardown isn't already routed
+    through C<Selkie::Container.remove> / C<.clear> — most notably
+    C<Selkie::ScreenManager.remove-screen>, which destroys a whole
+    screen root.
+
+    The walk reaches children through the same duck-typed C<children> /
+    C<content> pair C<set-store> uses, deliberately B<not> a
+    C<~~ Selkie::Container> test: C<Selkie::Widget::CardList> and
+    C<ViewportedCardList> expose their cards through a C<children>
+    override without composing C<Container>, and Border / Modal hold
+    their child under C<content>. Missing any of those is the classic
+    shape of this bug — subscriptions surviving on widgets whose planes
+    are already freed, so the next store tick renders into a dead
+    plane.
+
+    C<$fallback-store> is used only for widgets with no store of their
+    own, and is passed down the walk (so a subtree inherits the nearest
+    ancestor's store). It covers the case where a subtree was built and
+    subscribed against an app store that never got propagated into it,
+    which would otherwise leave those subscriptions behind.
+
+    Idempotent, and safe to call from inside a subscription callback —
+    C<Selkie::Store.unsubscribe-widget> defers during a walk. )
+method unsubscribe-subtree($fallback-store = Nil --> Nil) {
+    my $s = $!store // $fallback-store;
+    .unsubscribe-widget(self) with $s;
+    if self.can('children') {
+        for self.children -> $child {
+            $child.unsubscribe-subtree($s) if $child.defined;
+        }
+    }
+    if self.can('content') {
+        my $c = self.content;
+        $c.unsubscribe-subtree($s) if $c.defined;
+    }
+}
+
 #|( Convenience for dispatching a store event. Equivalent to
     C<self.store.dispatch($event, |%payload)> but gracefully no-ops if
     no store is attached. Most widgets shouldn't dispatch directly —
@@ -1224,6 +1330,7 @@ method init-plane(NcplaneHandle $parent-plane, UInt :$y = 0, UInt :$x = 0,
     $!cols = $cols;
     $!y = $y;
     $!x = $x;
+    $!parked = $y >= self.park-y;
     # A plane straight out of ncplane_create has zeroed channels, which
     # is NCALPHA_OPAQUE on both. Recording that (rather than "unknown")
     # is what keeps the first apply-style of an ordinary opaque widget
@@ -1248,6 +1355,7 @@ method adopt-plane(NcplaneHandle $plane, UInt :$rows, UInt :$cols) {
     $!cols = $cols;
     $!y = 0;
     $!x = 0;
+    $!parked = False;
     # Unlike init-plane, an adopted plane has a history: whoever owns it
     # may have left either channel non-opaque. Drop to "unknown" so the
     # first apply-style states the alpha explicitly instead of trusting
@@ -1437,6 +1545,14 @@ method reposition(UInt $y, UInt $x) {
     ncplane_move_yx($!plane, $y, $x) if $!plane;
     $!y = $y;
     $!x = $x;
+    # Single chokepoint for the park latch: `park` routes through here
+    # (reposition(park-y, 0)) and so does every unpark — containers
+    # reposition a child back into flow before they set-viewport it.
+    # Kept inside the moved-for-real branch so an unchanged position
+    # costs nothing extra; that is safe precisely because `park` never
+    # short-circuits (it always requests park-y, which differs from any
+    # in-flow y).
+    $!parked = $y >= self.park-y;
 }
 
 #|( Render this widget to its plane. B<Required override>: the composing
@@ -1471,7 +1587,7 @@ method render() { ... }
 method park-y(--> Int) { 10_000 }
 
 method park() {
-    self.reposition(self.park-y, 0) if $!plane;
+    self.reposition(self.park-y, 0);
 }
 
 #|( Park each widget in C<@kids>. Used by C<Container.park> and

@@ -6,10 +6,11 @@ use Selkie::Event;
 use Notcurses::Native::Types;
 
 use Selkie::Test::Keys;
+use Selkie::Test::Supply;
 
 use Selkie::Sizing;
 
-plan 50;
+plan 66;
 
 subtest "construction defaults" => {
     plan 5;
@@ -625,4 +626,210 @@ subtest "set-text-silent also normalises CRLF" => {
     my $mli = Selkie::Widget::MultiLineInput.new;
     $mli.set-text-silent("foo\r\nbar");
     is $mli.text, "foo\nbar", "CRLF collapsed via set-text-silent";
+};
+
+# --- Submit-key modes ------------------------------------------------------
+#
+# Two conventions, selected by the `enter-submits` attribute. The
+# default (False) is the editor convention and is pinned here
+# exhaustively: it predates the flag, App::Cantina depends on it, and
+# adding the flag must not have moved it by a single keystroke.
+#
+# The chat convention (True) inverts the Enter branch. Alt+Enter is
+# the newline binding that survives every keyboard encoding — legacy
+# terminals transmit it as ESC CR, which is distinguishable from a
+# bare CR, whereas Shift+Enter and Ctrl+Enter are not. Those two are
+# tested with their modifier bits set, which is what a terminal
+# speaking the kitty protocol or XTMODKEYS delivers; on terminals that
+# cannot report them the event arrives as a plain Enter and submits,
+# by design.
+
+# Build a focused widget with room for several lines.
+sub compose(Bool :$enter-submits = False, Str :$text) {
+    my $mli = Selkie::Widget::MultiLineInput.new(
+        sizing => Sizing.fixed(6),
+        :$enter-submits,
+    );
+    $mli.resize(6, 40);
+    $mli.set-focused(True);
+    $mli.set-text($text) with $text;
+    $mli;
+}
+
+subtest "enter-submits defaults to False" => {
+    plan 2;
+    is Selkie::Widget::MultiLineInput.new.enter-submits, False,
+        'default is the editor convention';
+    is Selkie::Widget::MultiLineInput.new(enter-submits => True).enter-submits,
+        True, 'constructor argument honoured';
+};
+
+subtest "default mode: plain enter inserts a newline and does not submit" => {
+    plan 4;
+    my $mli = compose(text => "hello");
+    emitted-count-is $mli.on-submit, 0, 'plain enter (default mode)', {
+        ok $mli.handle-event(key-event(id => NCKEY_ENTER)), 'enter consumed';
+    };
+    is $mli.text, "hello\n", 'newline inserted at the caret';
+    is $mli.line-count, 2, '2 logical lines';
+};
+
+subtest "default mode: ctrl+enter submits and leaves the buffer alone" => {
+    plan 4;
+    my $mli = compose(text => "hello\nworld");
+    emitted-once-ok $mli.on-submit, "hello\nworld",
+                    'ctrl+enter (default mode)', {
+        ok press-key($mli, 'ctrl+enter'), 'ctrl+enter consumed';
+    };
+    is $mli.text, "hello\nworld", 'buffer untouched by submit';
+};
+
+subtest "default mode: alt+enter and shift+enter insert newlines" => {
+    plan 4;
+    # Regression pin: modified Enter other than Ctrl has always been a
+    # newline in the default mode, and the enter-submits branch must
+    # not have taken those over.
+    my $alt = compose(text => "a");
+    emitted-count-is $alt.on-submit, 0, 'alt+enter (default mode)', {
+        press-key($alt, 'alt+enter');
+    };
+    is $alt.text, "a\n", 'alt+enter inserted a newline';
+
+    my $shift = compose(text => "a");
+    emitted-count-is $shift.on-submit, 0, 'shift+enter (default mode)', {
+        press-key($shift, 'shift+enter');
+    };
+    is $shift.text, "a\n", 'shift+enter inserted a newline';
+};
+
+subtest "default mode: enter replaces the active selection" => {
+    plan 2;
+    my $mli = compose(text => "hello world");
+    $mli.handle-event(key-event(id => NCKEY_HOME));
+    # Shift+Right is a word-jump extend, so it takes the trailing
+    # space along with the word.
+    press-key($mli, 'shift+right');
+    is $mli.selected-text, 'hello ', 'selection armed';
+    $mli.handle-event(key-event(id => NCKEY_ENTER));
+    is $mli.text, "\nworld", 'selection replaced by the newline';
+};
+
+subtest "enter-submits: plain enter submits the whole buffer" => {
+    plan 4;
+    my $mli = compose(:enter-submits, text => "line one\nline two\nline three");
+    emitted-once-ok $mli.on-submit, "line one\nline two\nline three",
+                    'enter (chat mode)', {
+        ok $mli.handle-event(key-event(id => NCKEY_ENTER)), 'enter consumed';
+    };
+    is $mli.line-count, 3, 'buffer not modified by the submit';
+};
+
+subtest "enter-submits: submit emits the buffer verbatim" => {
+    plan 2;
+    # No trimming, no normalisation, no clearing — whatever is in the
+    # buffer is what the tap sees, including leading/trailing space,
+    # blank lines and non-ASCII.
+    my $raw = "  padded \n\nünïcödé ✓  ";
+    my $mli = compose(:enter-submits, text => $raw);
+    emitted-once-ok $mli.on-submit, $raw, 'verbatim submit', {
+        $mli.handle-event(key-event(id => NCKEY_ENTER));
+    };
+};
+
+subtest "enter-submits: submit does not clear the buffer" => {
+    plan 2;
+    my $mli = compose(:enter-submits, text => "keep me");
+    $mli.handle-event(key-event(id => NCKEY_ENTER));
+    is $mli.text, "keep me", 'text still there after submit';
+    $mli.clear;
+    is $mli.text, '', 'clearing is the app’s call';
+};
+
+subtest "enter-submits: alt+enter inserts a newline" => {
+    plan 4;
+    my $mli = compose(:enter-submits, text => "first");
+    emitted-count-is $mli.on-submit, 0, 'alt+enter (chat mode)', {
+        ok press-key($mli, 'alt+enter'), 'alt+enter consumed';
+    };
+    is $mli.text, "first\n", 'newline inserted';
+    is $mli.line-count, 2, '2 logical lines';
+};
+
+subtest "enter-submits: shift+enter inserts a newline" => {
+    plan 3;
+    # Delivered with the Shift bit, i.e. what a kitty-protocol or
+    # XTMODKEYS terminal sends.
+    my $mli = compose(:enter-submits, text => "first");
+    emitted-count-is $mli.on-submit, 0, 'shift+enter (chat mode)', {
+        ok press-key($mli, 'shift+enter'), 'shift+enter consumed';
+    };
+    is $mli.text, "first\n", 'newline inserted';
+};
+
+subtest "enter-submits: ctrl+enter inserts a newline" => {
+    plan 3;
+    my $mli = compose(:enter-submits, text => "first");
+    emitted-count-is $mli.on-submit, 0, 'ctrl+enter (chat mode)', {
+        ok press-key($mli, 'ctrl+enter'), 'ctrl+enter consumed';
+    };
+    is $mli.text, "first\n", 'newline inserted';
+};
+
+subtest "enter-submits: newline chords all reach the same caret path" => {
+    plan 3;
+    # Each chord splits at the caret rather than appending, and the
+    # caret lands at column 0 of the new line — same !insert-newline
+    # the default mode uses.
+    for <alt+enter shift+enter ctrl+enter> -> $chord {
+        my $mli = compose(:enter-submits, text => "abcdef");
+        $mli.handle-event(key-event(id => NCKEY_HOME));
+        press-key($mli, $chord);
+        is "{$mli.text}|{$mli.cursor-row}:{$mli.cursor-col}", "\nabcdef|1:0",
+            "$chord split at the caret";
+    }
+};
+
+subtest "enter-submits: alt+enter replaces the active selection" => {
+    plan 3;
+    my $mli = compose(:enter-submits, text => "hello world");
+    $mli.handle-event(key-event(id => NCKEY_HOME));
+    press-key($mli, 'shift+right');    # word-jump extend: "hello "
+    is $mli.selected-text, 'hello ', 'selection armed';
+    emitted-count-is $mli.on-submit, 0, 'alt+enter over a selection', {
+        press-key($mli, 'alt+enter');
+    };
+    is $mli.text, "\nworld", 'selection replaced by the newline';
+};
+
+subtest "enter-submits: multi-line selection replaced by a newline chord" => {
+    plan 2;
+    my $mli = compose(:enter-submits, text => "one\ntwo\nthree");
+    press-key($mli, 'ctrl+a');
+    is $mli.selected-text, "one\ntwo\nthree", 'select-all armed';
+    press-key($mli, 'shift+enter');
+    is $mli.text, "\n", 'whole buffer replaced by a single newline';
+};
+
+subtest "enter-submits is writable at runtime" => {
+    plan 4;
+    my $mli = compose(text => "draft");
+    $mli.handle-event(key-event(id => NCKEY_ENTER));
+    is $mli.text, "draft\n", 'editor convention while False';
+
+    $mli.enter-submits = True;
+    emitted-once-ok $mli.on-submit, "draft\n", 'after flipping the flag', {
+        $mli.handle-event(key-event(id => NCKEY_ENTER));
+    };
+    is $mli.text, "draft\n", 'flip did not disturb the buffer';
+};
+
+subtest "enter-submits: unfocused input ignores enter entirely" => {
+    plan 3;
+    my $mli = compose(:enter-submits, text => "hello");
+    $mli.set-focused(False);
+    emitted-count-is $mli.on-submit, 0, 'enter while unfocused', {
+        nok $mli.handle-event(key-event(id => NCKEY_ENTER)),
+            'not consumed — bubbles to the parent chain';
+    };
+    is $mli.text, "hello", 'buffer untouched';
 };

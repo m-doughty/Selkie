@@ -37,6 +37,7 @@ again and fail if the output differs.
 
 Under the hood:
 
+=item Detaches from the controlling terminal (POSIX C<setsid>) so notcurses cannot reach the developer's real terminal via C</dev/tty>. Without this, notcurses interrogates the controlling terminal during init and blocks I<without timeout> on the query replies — a lost or fragmented reply (tmux fragments them) hangs the test process forever, and a garbled one can degrade init into a blank render. Detached, init is deterministic everywhere.
 =item Initialises notcurses against stdout in headless mode (no alternate screen, no signal handlers, banners suppressed, stderr redirected to silence notcurses shutdown chatter).
 =item Sizes the stdplane to the requested dimensions.
 =item Gives the widget that plane via C<init-plane>.
@@ -165,7 +166,8 @@ by eye:
 =item B<Styles aren't captured.> Two widgets that render the same glyphs in different colors produce identical snapshots. If style matters, test it via the widget's attributes directly.
 =item B<Non-ASCII width.> Snapshots use one-character-per-cell. Wide characters (CJK, emoji) may render over multiple cells; the captured output reflects what C<ncplane_at_yx> returns at each cell position.
 =item B<Real notcurses init.> Each call spins notcurses up and tears it down. ~50-100ms per snapshot. For small test suites this is fine; for large ones, group related snapshots in the same test and share context if performance matters.
-=item B<Headless-friendly.> Init is done against a pipe-compatible output, so tests run in CI without a TTY. Output to stderr is silenced during init/stop to avoid the notcurses "signals weren't registered" diagnostic leaking into TAP.
+=item B<Headless-friendly.> Init is done against a pipe-compatible output and the process detaches from its controlling terminal first, so tests behave identically in CI, under a release tool, and in an interactive shell — notcurses never queries (or mutates) the real terminal. Output to stderr is silenced during init/stop to avoid the notcurses "signals weren't registered" diagnostic leaking into TAP.
+=item B<Debugging against a real terminal.> Set C<SELKIE_SNAPSHOT_ATTACH_TTY=1> to skip the detach and let notcurses interrogate the controlling terminal as it would in a live app. Expect terminal-dependent behavior (and possible hangs if replies are fragmented) — this is a debugging aid, not a test mode. A scenario launched directly from an interactive shell is a process-group leader, where C<setsid> cannot apply; that standalone case is always attached.
 
 =head1 SEE ALSO
 
@@ -207,6 +209,11 @@ sub fileno(Pointer) returns int32 is native {*}
 
 sub dup(int32 --> int32) is native {*}
 sub dup2(int32, int32 --> int32) is native {*}
+
+# POSIX setsid(2) — used to detach the test process from its
+# controlling terminal before notcurses_init. Declared unconditionally
+# (NativeCall binds lazily) but only ever called on non-Windows.
+sub setsid(--> int32) is native {*}
 
 my Pointer $null-fp;
 sub ensure-null-fp(--> Pointer) {
@@ -283,6 +290,31 @@ sub ensure-nc() {
     # (see top-level block above). Anything notcurses writes via C
     # (including stop's "signals weren't registered" warnings) lands
     # in /dev/null; $*OUT is rerouted to the original stdout.
+
+    # Detach from the controlling terminal BEFORE notcurses_init.
+    # notcurses ignores a non-tty output FILE* and falls back to
+    # open("/dev/tty") — the controlling terminal — then interrogates
+    # it (DA1 and friends) and BLOCKS WITHOUT TIMEOUT on the replies.
+    # Run interactively (or under `mi6 release` from a terminal), that
+    # means every snapshot process does a query round-trip against the
+    # developer's real terminal: a lost, late, or fragmented reply
+    # (tmux is a known fragmenter) hangs the process — and therefore
+    # the whole suite — forever, and a garbled one can degrade init
+    # into a blank render. setsid() moves us into a fresh session with
+    # no controlling terminal, so the /dev/tty open fails cleanly and
+    # notcurses skips interrogation, giving every environment the same
+    # deterministic headless init that CI pipelines already get.
+    #
+    # Best-effort: setsid() fails with EPERM when the process is
+    # already a process-group leader (e.g. a scenario launched by hand
+    # from an interactive shell). That single-process case keeps the
+    # old behavior — attached to a real, answering terminal — which is
+    # exactly the situation the failure diagnostics' "rerun standalone"
+    # hint relies on. Set SELKIE_SNAPSHOT_ATTACH_TTY=1 to skip the
+    # detach entirely when debugging real-terminal rendering.
+    unless $*DISTRO.is-win || %*ENV<SELKIE_SNAPSHOT_ATTACH_TTY> {
+        setsid();
+    }
 
     # Snapshot /dev/tty termios state BEFORE notcurses_init so we can
     # restore it on process exit as a belt-and-suspenders layer in
