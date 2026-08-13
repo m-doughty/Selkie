@@ -22,6 +22,7 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 
 - [Selkie::App::Internal::Dispatch](Selkie--App--Internal--Dispatch.md)
 - [Selkie::App::Internal::ErrorLog](Selkie--App--Internal--ErrorLog.md)
+- [Selkie::App::Internal::ErrorLogPlatform](Selkie--App--Internal--ErrorLogPlatform.md)
 - [Selkie::App::Internal::FocusTree](Selkie--App--Internal--FocusTree.md)
 - [Selkie::App::Internal::HitTest](Selkie--App--Internal--HitTest.md)
 - [Selkie::App::Internal::IdleBudget](Selkie--App--Internal--IdleBudget.md)
@@ -115,4 +116,3 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::Tween](Selkie--Tween.md)
 - [Selkie::Widget::GradientFill](Selkie--Widget--GradientFill.md)
 - [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md)
-

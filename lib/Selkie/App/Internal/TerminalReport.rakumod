@@ -71,7 +71,10 @@ private := one of  ? > = <
 params  := ( digit | ';' | ':' )+          # at least one
 intermediates := ( '$' | ' ' | '!' | '"' )*
 final   := one of  c R t u S y n           # any private introducer
-         | one of  M m                     # only when private is '<'
+
+mouse   := '<' button ';' coordinate ';' coordinate ( 'M' | 'm' )
+button  := digit+
+coordinate := '-'? digit+
 
 string  := ( 'P' | ']' | '_' | '^' ) body terminator   # DCS / OSC / APC / PM
 body    := any run of characters containing no ESC
@@ -85,8 +88,11 @@ keys: C<\e[A> has no parameters and C<A> is not a report final, so an
 arrow key that somehow arrived in pieces is passed through rather than
 eaten.
 
-The C<M>/C<m> finals are admitted only behind the C<E<lt>> private
-introducer, where they are SGR mouse reports. Bare C<\e[…m> is an SGR
+The C<M>/C<m> finals are admitted only for the exact three-field SGR
+mouse shape. Coordinates may be negative: terminals can report a
+pointer outside the drawable plane with sequences such as
+C<\e[E<lt>0;3510;-10M>. The sign is deliberately part of the mouse
+grammar, not the generic CSI parameter class. Bare C<\e[…m> is an SGR
 colour sequence — output, never input — and C<\e[…M> is the X10 mouse
 encoding, whose payload bytes are not restricted to the parameter
 class and so cannot match anyway.
@@ -129,6 +135,9 @@ my constant CSI-PRIVATE = set('?', '>', '=', '<');
 
 #| Characters a CSI parameter list may be built from.
 my constant CSI-PARAM = set('0'..'9', ';', ':');
+
+#| Decimal digits used by the stricter SGR mouse grammar.
+my constant CSI-DIGIT = set('0'..'9');
 
 #| Intermediate bytes permitted between the parameters and the final.
 my constant CSI-INTERMEDIATE = set('$', ' ', '!', '"');
@@ -185,6 +194,14 @@ my sub csi-report-prefix(Str:D $text --> Int) {
         ++$i;
     }
 
+    # SGR mouse reports have a stricter shape than generic CSI reports,
+    # but their coordinates may be signed when the pointer is outside
+    # the drawable plane. Keep that exception local to the mouse grammar.
+    if $private eq '<' {
+        my Int $mouse = sgr-mouse-report-prefix($text);
+        return $mouse if $mouse > 0;
+    }
+
     my Int $params-start = $i;
     ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-PARAM;
     # A report always carries at least one parameter character. This is
@@ -195,9 +212,36 @@ my sub csi-report-prefix(Str:D $text --> Int) {
     return 0 if $i >= $limit;
 
     my Str $final = $text.substr($i, 1);
-    my Bool $ok = $final (elem) CSI-REPORT-FINAL
-        || ($private eq '<' && $final (elem) CSI-MOUSE-FINAL);
-    $ok ?? $i + 1 !! 0;
+    $final (elem) CSI-REPORT-FINAL ?? $i + 1 !! 0;
+}
+
+#|( SGR mouse branch of C<terminal-report-prefix>. The button code is
+    unsigned; each coordinate may carry a leading minus sign. Exactly
+    three non-empty decimal fields separated by semicolons are required. )
+my sub sgr-mouse-report-prefix(Str:D $text --> Int) {
+    my Int $limit = $text.chars min MAX-REPORT-CHARS;
+    my Int $i = 3;                       # past ESC, '[' and '<'
+
+    my Int $button-start = $i;
+    ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-DIGIT;
+    return 0 if $i == $button-start || $i >= $limit
+        || $text.substr($i, 1) ne ';';
+    ++$i;
+
+    for ^2 {
+        ++$i if $i < $limit && $text.substr($i, 1) eq '-';
+        my Int $coordinate-start = $i;
+        ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-DIGIT;
+        return 0 if $i == $coordinate-start;
+
+        if $_ == 0 {
+            return 0 if $i >= $limit || $text.substr($i, 1) ne ';';
+            ++$i;
+        }
+    }
+
+    return 0 if $i >= $limit;
+    $text.substr($i, 1) (elem) CSI-MOUSE-FINAL ?? $i + 1 !! 0;
 }
 
 #|( Total length of the run of B<consecutive> complete terminal
@@ -273,10 +317,56 @@ my sub csi-viable(Str:D $text --> Bool) {
     my Int $i = 2;
     my Int $limit = $text.chars;
 
-    ++$i if $i < $limit && $text.substr($i, 1) (elem) CSI-PRIVATE;
+    my Str $private = '';
+    if $i < $limit && $text.substr($i, 1) (elem) CSI-PRIVATE {
+        $private = $text.substr($i, 1);
+        ++$i;
+    }
+
+    return True if $private eq '<' && sgr-mouse-viable($text);
+
     ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-PARAM;
     ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-INTERMEDIATE;
     $i >= $limit;
+}
+
+#|( True while an exact SGR mouse report is incomplete but every byte
+    received so far is legal for its position. )
+my sub sgr-mouse-viable(Str:D $text --> Bool) {
+    my Int $i = 3;                       # past ESC, '[' and '<'
+    my Int $limit = $text.chars;
+
+    return True if $i >= $limit;
+
+    my Int $button-start = $i;
+    ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-DIGIT;
+    return False if $i == $button-start;
+    return True if $i >= $limit;
+    return False if $text.substr($i, 1) ne ';';
+    ++$i;
+
+    for ^2 {
+        return True if $i >= $limit;
+        ++$i if $text.substr($i, 1) eq '-';
+        return True if $i >= $limit;
+
+        my Int $coordinate-start = $i;
+        ++$i while $i < $limit && $text.substr($i, 1) (elem) CSI-DIGIT;
+        return False if $i == $coordinate-start;
+        return True if $i >= $limit;
+
+        if $_ == 0 {
+            return False if $text.substr($i, 1) ne ';';
+            ++$i;
+        } else {
+            # A final byte means the sequence is complete or malformed,
+            # never still growing. The caller already ruled out complete
+            # reports before reaching this helper.
+            return False;
+        }
+    }
+
+    False;
 }
 
 #|( DCS / OSC / APC / PM branch: everything up to the first ST

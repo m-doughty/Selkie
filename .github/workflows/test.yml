@@ -135,8 +135,17 @@ jobs:
 
       # Notcurses's own test harness doesn't run on Windows (upstream
       # limitation — notcurses-tester is Unix-only). Selkie tests that
-      # touch notcurses fail under MSYS2 for related reasons. For now
-      # the Windows job verifies the module installs and loads; Linux
-      # and macOS are the test-run matrix.
+      # touch notcurses fail under MSYS2 for related reasons. The
+      # headless regressions below are deliberately safe here and must
+      # execute: NativeCall resolves symbols lazily, so merely installing
+      # the modules cannot catch a wrong Windows CRT name.
       - name: Verify install
         run: zef install --/test .
+
+      - name: Verify Windows stderr redirection
+        run: raku -Ilib t/107-error-log.rakutest
+
+      - name: Verify Windows snapshot platform
+        run: |
+          raku -Ilib t/108-snapshot-platform.rakutest
+          raku -Ilib t/fixtures/snapshot-import.raku

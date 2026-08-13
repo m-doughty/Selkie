@@ -471,11 +471,14 @@ has Num $.sprixel-refresh-idle-interval;
     full repaint — a TUI can't share stderr with its own drawing
     surface.
 
-    When set, C<Selkie::App> uses C<dup2(2)> on construction to point
-    file descriptor 2 at this file (append mode); the saved copy of
-    the original stderr is restored on C<shutdown>. Parent directory
-    is auto-created. A new "=== session …" banner is written at the
-    top of each run so long-lived log files stay navigable.
+    When set, C<Selkie::App> redirects file descriptor 2 to this file
+    (append mode) on construction; the saved copy of the original
+    stderr is restored on C<shutdown>. POSIX uses C<dup2>; Windows uses
+    the UCRT descriptor API and also synchronizes the Win32 standard
+    error handle for native libraries. Parent directory is auto-created.
+    A new "=== session …" banner is written at the top of each run so
+    long-lived log files stay navigable. If the platform redirect cannot
+    be established, logging fails open and application startup continues.
 
     Leave as C<Str> (the type object) to disable the redirect — then
     stderr goes where it would normally. )

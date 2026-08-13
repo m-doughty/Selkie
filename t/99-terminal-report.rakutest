@@ -16,7 +16,7 @@ use lib 'lib';
 
 use Selkie::App::Internal::TerminalReport;
 
-plan 6;
+plan 7;
 
 #| Readable failure output: escapes print as <ESC>.
 sub vis(Str $s --> Str) { $s.subst("\e", '<ESC>', :g) }
@@ -138,6 +138,60 @@ subtest 'a half-arrived reply is recognised as still growing' => {
     nok terminal-report-viable("\ehunter"),
         'Escape followed by typing is not a sequence at all';
     nok terminal-report-viable('hunter'), 'nor is plain text';
+}
+
+subtest 'signed offscreen SGR mouse reports are isolated to mouse grammar' => {
+    my @captured =
+        "\e[<0;3510;-10M"  => 'the exact press capture',
+        "\e[<32;3510;-10M" => 'the exact motion capture',
+        "\e[<0;3510;-10m"  => 'the exact release capture',
+        ;
+    my @viable =
+        "\e[<0;-"           => 'a negative first coordinate sign',
+        "\e[<0;-10"         => 'a partial negative first coordinate',
+        "\e[<0;-10;-"       => 'a negative second coordinate sign',
+        "\e[<0;3510;-"      => 'the captured negative-coordinate prefix',
+        "\e[<0;3510;-10"    => 'the captured report before its final byte',
+        ;
+    my @malformed =
+        "\e[<;3510;-10M"    => 'a missing button code',
+        "\e[<-1;3510;-10M"  => 'a signed button code',
+        "\e[<0;;-10M"       => 'a missing first coordinate',
+        "\e[<0;3510;M"      => 'a missing second coordinate',
+        "\e[<0;3510;-M"     => 'a sign without coordinate digits',
+        "\e[<0;3510;-10;1M" => 'a fourth field',
+        "\e[<0:3510:-10M"   => 'colon field separators',
+        "\e[?64;-1c"        => 'a minus sign in ordinary CSI parameters',
+        ;
+    plan @captured.elems + @viable.elems + @malformed.elems + 4;
+
+    for @captured -> (:key($seq), :value($what)) {
+        is terminal-report-prefix($seq), $seq.chars,
+            "$what is consumed whole — {vis($seq)}";
+    }
+
+    for @viable -> (:key($seq), :value($what)) {
+        ok terminal-report-viable($seq), "$what stays viable — {vis($seq)}";
+    }
+
+    my $triplet = @captured.map(*.key).join;
+    is terminal-report-strip-length($triplet), $triplet.chars,
+        'the consecutive press, motion and release triplet is stripped';
+
+    my $typing = 'real typing';
+    my $mixed = $triplet ~ $typing;
+    is terminal-report-strip-length($mixed), $triplet.chars,
+        'only the triplet is measured when real typing follows';
+    is $mixed.substr(terminal-report-strip-length($mixed)), $typing,
+        'real typing after the triplet is preserved exactly';
+
+    for @malformed -> (:key($seq), :value($what)) {
+        is terminal-report-strip-length($seq), 0,
+            "$what is not swallowed — {vis($seq)}";
+    }
+
+    nok terminal-report-viable("\e[<0;3510;--"),
+        'a malformed negative coordinate does not remain viable';
 }
 
 subtest 'the scan is bounded' => {

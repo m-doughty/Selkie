@@ -13,14 +13,17 @@ or the C<error-log> constructor argument from application code.
 
 unit role Selkie::App::Internal::ErrorLog;
 
-use NativeCall;
+use Selkie::App::Internal::ErrorLogPlatform;
 
 has Int $!saved-stderr-fd;
+has Int $!saved-windows-stderr-handle;
+has Bool $!windows-stderr-synchronized = False;
 has IO::Handle $!error-log-handle;
 
-sub c-dup(int32)           returns int32 is native is symbol('dup')   { * }
-sub c-dup2(int32, int32)   returns int32 is native is symbol('dup2')  { * }
-sub c-close(int32)         returns int32 is native is symbol('close') { * }
+my constant STD-ERROR-HANDLE = -12;
+my constant INVALID-HANDLE-VALUE = -1;
+
+my Lock $ERROR-LOG-LOCK .= new;
 
 method !try-log(Str:D $step, &block) {
     block();
@@ -34,7 +37,14 @@ method !try-log(Str:D $step, &block) {
     }
 }
 
-method !install-error-log(Str:D $path --> Nil) {
+method !close-error-log-handle(--> Nil) {
+    if $!error-log-handle {
+        try $!error-log-handle.close;
+        $!error-log-handle = Nil;
+    }
+}
+
+method !install-error-log-unlocked(Str:D $path --> Nil) {
     my Str $clean-path = $path.trim;
     return if $clean-path.chars == 0;
 
@@ -50,33 +60,81 @@ method !install-error-log(Str:D $path --> Nil) {
     try $handle.flush;
 
     my $log-fd = $handle.native-descriptor;
-    return unless $log-fd.defined && $log-fd >= 0;
-
-    my $saved = c-dup(2);
-    if $saved < 0 {
-        $handle.close;
-        $!error-log-handle = Nil;
+    unless $log-fd.defined && $log-fd >= 0 {
+        self!close-error-log-handle;
         return;
     }
-    $!saved-stderr-fd = $saved;
 
-    my $rc = c-dup2($log-fd, 2);
-    if $rc < 0 {
-        c-close($saved);
-        $!saved-stderr-fd = Int;
-        $handle.close;
-        $!error-log-handle = Nil;
+    # NativeCall resolves lazily.  An optional error log must never prevent
+    # the application from starting if a platform runtime is missing a
+    # symbol, so thrown resolution/call failures and negative return codes
+    # both take the same fail-open cleanup path.
+    my $saved = try fd-dup(2);
+    unless $saved.defined && $saved >= 0 {
+        self!close-error-log-handle;
+        return;
+    }
+
+    my $rc = try fd-dup2($log-fd, 2);
+    unless $rc.defined && $rc >= 0 {
+        try fd-close($saved);
+        self!close-error-log-handle;
+        return;
+    }
+
+    my $saved-windows-handle;
+    if IS-WINDOWS {
+        $saved-windows-handle = try windows-get-std-handle(STD-ERROR-HANDLE);
+        my $log-windows-handle = try windows-get-osfhandle(2);
+        my $synchronized = $saved-windows-handle.defined
+            && $log-windows-handle.defined
+            && $log-windows-handle != INVALID-HANDLE-VALUE
+            && (try windows-set-std-handle(
+                STD-ERROR-HANDLE,
+                $log-windows-handle,
+            ));
+
+        unless $synchronized {
+            try fd-dup2($saved, 2);
+            try fd-close($saved);
+            self!close-error-log-handle;
+            return;
+        }
+    }
+
+    $!saved-stderr-fd = $saved;
+    if IS-WINDOWS {
+        $!saved-windows-stderr-handle = $saved-windows-handle;
+        $!windows-stderr-synchronized = True;
     }
 }
 
-method !uninstall-error-log(--> Nil) {
+method !install-error-log(Str:D $path --> Nil) {
+    $ERROR-LOG-LOCK.protect: {
+        self!install-error-log-unlocked($path);
+    };
+}
+
+method !uninstall-error-log-unlocked(--> Nil) {
     if $!saved-stderr-fd.defined && $!saved-stderr-fd >= 0 {
-        c-dup2($!saved-stderr-fd, 2);
-        c-close($!saved-stderr-fd);
+        try fd-dup2($!saved-stderr-fd, 2);
+        if IS-WINDOWS && $!windows-stderr-synchronized
+            && $!saved-windows-stderr-handle.defined {
+            try windows-set-std-handle(
+                STD-ERROR-HANDLE,
+                $!saved-windows-stderr-handle,
+            );
+        }
+        try fd-close($!saved-stderr-fd);
         $!saved-stderr-fd = Int;
     }
-    if $!error-log-handle {
-        try $!error-log-handle.close;
-        $!error-log-handle = Nil;
-    }
+    $!saved-windows-stderr-handle = Int;
+    $!windows-stderr-synchronized = False;
+    self!close-error-log-handle;
+}
+
+method !uninstall-error-log(--> Nil) {
+    $ERROR-LOG-LOCK.protect: {
+        self!uninstall-error-log-unlocked;
+    };
 }

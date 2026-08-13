@@ -1,0 +1,28 @@
+use Test;
+use lib "lib";
+
+use Selkie::Test::SnapshotPlatform :test;
+
+plan 1;
+
+subtest "snapshot I/O dispatch selects one owning runtime" => {
+	plan 2;
+
+	is-deeply snapshot-io-api-spec(False), Map.new(
+		library   => Str,
+		fopen     => "fopen",
+		fileno    => "fileno",
+		dup       => "dup",
+		dup2      => "dup2",
+		null-path => "/dev/null",
+	), "POSIX selects the process library and its null device";
+
+	is-deeply snapshot-io-api-spec(True), Map.new(
+		library   => "ucrtbase",
+		fopen     => "fopen",
+		fileno    => "_fileno",
+		dup       => "_dup",
+		dup2      => "_dup2",
+		null-path => "NUL",
+	), "Windows keeps fopen and underscored fd calls on the UCRT";
+};

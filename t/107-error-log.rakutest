@@ -1,0 +1,76 @@
+use Test;
+use lib "lib";
+
+use Selkie::App::Internal::ErrorLogPlatform :test;
+
+plan 3;
+
+sub remove-tree(IO::Path:D $path --> Nil) {
+	return unless $path.e;
+	if $path.d {
+		remove-tree($_) for $path.dir;
+		$path.rmdir;
+	}
+	else {
+		$path.unlink;
+	}
+}
+
+subtest "fd API dispatch selects the owning runtime" => {
+	plan 2;
+
+	is-deeply fd-api-spec(False), Map.new(
+		library => Str,
+		dup     => "dup",
+		dup2    => "dup2",
+		close   => "close",
+	), "POSIX resolves unprefixed symbols from the process image";
+
+	is-deeply fd-api-spec(True), Map.new(
+		library => "ucrtbase",
+		dup     => "_dup",
+		dup2    => "_dup2",
+		close   => "_close",
+	), "Windows resolves underscored symbols from MoarVM's UCRT";
+};
+
+my $scratch = $*TMPDIR.add("selkie-error-log-{$*PID}-{(^1_000_000).pick}");
+$scratch.mkdir;
+END remove-tree($scratch);
+
+my $fixture = $?FILE.IO.parent.add("fixtures").add("error-log-roundtrip.raku");
+my $proc = run $*EXECUTABLE, "-Ilib", $fixture.Str, $scratch.Str, :out, :err;
+my $stdout = $proc.out.slurp(:close);
+my $stderr = $proc.err.slurp(:close);
+
+subtest "redirect and restore are isolated in a subprocess" => {
+	plan 6;
+
+	is $proc.exitcode, 0, "roundtrip probe exits successfully"
+		or diag "stdout:\n$stdout\nstderr:\n$stderr";
+	is $stdout, "child-ok\n", "probe reaches the end";
+
+	my $log-a = $scratch.add("nested path").add("first error.log").slurp;
+	like $log-a, /^ "=== session " /, "install creates the parent and writes a session banner";
+	like $log-a, / "raku-marker-a" \n "native-marker-a" /,
+		"Raku and native fd 2 writes reach the first log";
+
+	my $log-b = $scratch.add("second error.log").slurp;
+	like $log-b, / "raku-marker-b" \n "native-marker-b" /,
+		"a later install redirects both write paths to the new log";
+	unlike $log-a, / "marker-b" /,
+		"switching logs leaves no stale redirect to the old file";
+};
+
+subtest "disabled and failed installs leave stderr usable" => {
+	plan 5;
+
+	like $stderr, / "restored-marker" /, "uninstall restores the original stderr";
+	like $stderr, / "blank-path-marker" /, "a blank path is a no-op";
+	like $stderr, / "unopenable-path-marker" /,
+		"an unopenable path fails open without breaking stderr";
+	unlike $stderr, / "raku-marker-a" | "native-marker-a" /,
+		"first-session writes do not leak to restored stderr";
+	unlike $stderr, / "raku-marker-b" | "native-marker-b" /,
+		"second-session writes do not leak to restored stderr";
+};

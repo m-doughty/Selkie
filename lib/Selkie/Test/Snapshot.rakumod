@@ -187,6 +187,7 @@ use Notcurses::Native::Plane;
 use Notcurses::Native::Context;
 use Notcurses::Native::Channel;
 
+use Selkie::Test::SnapshotPlatform;
 use Selkie::Widget;
 
 #| Marker line that identifies a styled snapshot. The fork-per-scenario
@@ -200,31 +201,20 @@ constant STYLED-SNAPSHOT-MARKER is export = '=== styled-snapshot v1 ===';
 #
 # notcurses writes terminal init/restore sequences to the FILE* it's
 # given (stdout by default). Under prove6 this corrupts TAP parsing.
-# Pass notcurses its own /dev/null FILE* so it writes there instead of
-# stdout — fds 1 and 2 are never touched.
-
-sub fopen(Str, Str) returns Pointer is native {*}
-sub fclose(Pointer) returns int32 is native {*}
-sub fileno(Pointer) returns int32 is native {*}
-
-sub dup(int32 --> int32) is native {*}
-sub dup2(int32, int32 --> int32) is native {*}
-
-# POSIX setsid(2) — used to detach the test process from its
-# controlling terminal before notcurses_init. Declared unconditionally
-# (NativeCall binds lazily) but only ever called on non-Windows.
-sub setsid(--> int32) is native {*}
+# Pass notcurses its own null-device FILE* so it writes there instead of
+# stdout — fds 1 and 2 are never touched. SnapshotPlatform keeps fopen and
+# the descriptor operations on the same UCRT table on Windows.
 
 my Pointer $null-fp;
 sub ensure-null-fp(--> Pointer) {
     unless $null-fp {
-        $null-fp = fopen('/dev/null', 'w');
+        $null-fp = snapshot-fopen(NULL-PATH, 'w');
     }
     $null-fp;
 }
 
-# Redirect fd 1 & 2 to /dev/null at RUNTIME, in every process that
-# uses this module. Has to be an INIT phaser — mainline `my $foo =
+# Redirect fd 1 & 2 to the platform null device at RUNTIME, in every
+# process that uses this module. Has to be an INIT phaser — mainline `my $foo =
 # dup(1)` at module top level runs during PRECOMPILATION in a child
 # process and gets cached; in the consumer process that loads the
 # precomp, the expression doesn't re-execute, so our dup2 never
@@ -232,7 +222,7 @@ sub ensure-null-fp(--> Pointer) {
 # runtime execution in every process.
 #
 # After this block runs:
-#   - fd 1 and fd 2 point at /dev/null; C-level writes (notcurses,
+#   - fd 1 and fd 2 point at the platform null device; C-level writes (notcurses,
 #     libc) go nowhere.
 #   - Raku's $*OUT is reopened on a fd-backed path pointing to the
 #     SAVED original stdout fd, so Raku-side `print` / `say`
@@ -241,19 +231,17 @@ sub ensure-null-fp(--> Pointer) {
 my int32 $saved-stdout-fd = -1;
 
 INIT {
-    my $null-path = $*KERNEL.name.lc ~~ /win/ ?? 'NUL' !! '/dev/null';
-
     # Use fopen + fileno rather than open(2) because open() is
     # variadic on macOS (int open(const char*, int, ...)) and Raku's
     # NativeCall can't reliably call variadic functions. fopen
     # returns a FILE*; fileno extracts the underlying fd.
-    $saved-stdout-fd = dup(1);
-    my Pointer $null-fp = fopen($null-path, 'w');
+    $saved-stdout-fd = snapshot-dup(1);
+    my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
     if $null-fp.defined {
-        my int32 $null-fd = fileno($null-fp);
+        my int32 $null-fd = snapshot-fileno($null-fp);
         if $null-fd >= 0 {
-            dup2($null-fd, 1);
-            dup2($null-fd, 2);
+            snapshot-dup2($null-fd, 1);
+            snapshot-dup2($null-fd, 2);
         }
     }
 
@@ -269,7 +257,7 @@ INIT {
     }
 
     unless $rerouted {
-        dup2($saved-stdout-fd, 1);
+        snapshot-dup2($saved-stdout-fd, 1);
     }
 }
 
@@ -286,10 +274,10 @@ sub ensure-nc() {
     return if $nc-shared;
 
 
-    # fd 1/2 are already redirected to /dev/null from module load
+    # fd 1/2 are already redirected to the null device from module load
     # (see top-level block above). Anything notcurses writes via C
     # (including stop's "signals weren't registered" warnings) lands
-    # in /dev/null; $*OUT is rerouted to the original stdout.
+    # there; $*OUT is rerouted to the original stdout.
 
     # Detach from the controlling terminal BEFORE notcurses_init.
     # notcurses ignores a non-tty output FILE* and falls back to
@@ -312,8 +300,8 @@ sub ensure-nc() {
     # exactly the situation the failure diagnostics' "rerun standalone"
     # hint relies on. Set SELKIE_SNAPSHOT_ATTACH_TTY=1 to skip the
     # detach entirely when debugging real-terminal rendering.
-    unless $*DISTRO.is-win || %*ENV<SELKIE_SNAPSHOT_ATTACH_TTY> {
-        setsid();
+    unless IS-WINDOWS || %*ENV<SELKIE_SNAPSHOT_ATTACH_TTY> {
+        snapshot-setsid();
     }
 
     # Snapshot /dev/tty termios state BEFORE notcurses_init so we can
@@ -327,7 +315,7 @@ sub ensure-nc() {
         $saved-tty-state = $g.chomp if $g.chars > 0;
     }
 
-    # Give notcurses its own /dev/null FILE* to write into, so its
+    # Give notcurses its own null-device FILE* to write into, so its
     # terminal init/restore sequences never reach stdout and never
     # interfere with TAP output.
     my $fp = ensure-null-fp();
@@ -355,21 +343,20 @@ sub ensure-nc() {
 
 END {
     # Restore the terminal on process exit. Redirect fd 1/2 to
-    # /dev/null IMMEDIATELY before calling notcurses_stop so any
+    # the null device IMMEDIATELY before calling notcurses_stop so any
     # stderr it emits (warnings about signal handlers it thinks
-    # weren't registered, etc.) lands in /dev/null rather than the
+    # weren't registered, etc.) lands there rather than the
     # TAP stream. Doing this at END rather than INIT/module-load
     # because Raku's precomp-and-cache semantics mean top-level
     # side effects can get baked into the precomp artifact and
     # never re-run in consumer processes.
     if $nc-shared {
-        my $null-path = $*KERNEL.name.lc ~~ /win/ ?? 'NUL' !! '/dev/null';
-        my Pointer $null-fp = fopen($null-path, 'w');
+        my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
         if $null-fp.defined {
-            my int32 $null-fd = fileno($null-fp);
+            my int32 $null-fd = snapshot-fileno($null-fp);
             if $null-fd >= 0 {
-                dup2($null-fd, 1);
-                dup2($null-fd, 2);
+                snapshot-dup2($null-fd, 1);
+                snapshot-dup2($null-fd, 2);
             }
         }
         notcurses_stop($nc-shared);
@@ -388,7 +375,7 @@ END {
 
 # Terminal-restore on END is handled by notcurses_stop. That's
 # feasible because ensure-fd-redirect (above) redirects fd 1 & 2 to
-# /dev/null before notcurses_init runs — so notcurses's C-level
+# the null device before notcurses_init runs — so notcurses's C-level
 # writes (display resets, "signals weren't registered" warnings, etc)
 # can't leak into prove6's TAP pipe. Raku code that prints via
 # $*OUT still reaches the original stdout via a fd-backed reroute.
@@ -467,7 +454,7 @@ sub render-to-string(Selkie::Widget $widget,
     # separate subplanes — individual planes only show what was drawn
     # directly on them, never their descendants. notcurses_render
     # flattens everything into the internal "last frame" buffer. The
-    # actual terminal write lands on /dev/null (see ensure-nc) so
+    # actual terminal write lands on the null device (see ensure-nc) so
     # stdout is untouched. notcurses_at_yx then reads cells from the
     # rendered-frame buffer — the composited view we want.
     notcurses_render($nc-shared);
