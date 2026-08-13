@@ -2,6 +2,44 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.14.2  2026-08-13T21:32:04+01:00
+    - [2026-08-13] Snapshot helpers now import safely on official Windows
+      Rakudo builds. Snapshot selects `NUL` and obtains only the FILE* passed
+      to dynamically linked notcurses from `ucrtbase`; it never applies that
+      CRT's descriptor calls to MoarVM's private `/MT` fd 1 or 2. POSIX keeps
+      its process-library descriptor redirection and `/dev/null`.
+      The Windows CI smoke imports Selkie::Test::Snapshot so its INIT
+      phaser exercises NativeCall's lazy symbol resolution without
+      requiring notcurses rendering.
+    - [2026-08-13] Error-log redirection now works on Windows. The
+      implementation previously looked for the POSIX symbols `dup`,
+      `dup2`, and `close` in the process image, so every Selkie app that
+      configured an error log died during construction with `Cannot
+      locate symbol 'dup'`. Official Windows MoarVM uses `/MT`, so its fd 2
+      belongs to a private CRT that no NativeCall DLL can safely modify.
+      Windows now rebinds Raku's `PROCESS::<$ERR>` and independently opens
+      and installs an append-only Win32 `STD_ERROR_HANDLE`; POSIX retains
+      `dup`/`dup2` redirection.
+      Handle swaps preserve Rakudo's original `PROCESS::<$ERR>` Scalar and
+      assign into it; binding the symbol itself to a temporary method or
+      attribute container can hang Windows and lets later state cleanup
+      replace the restored handle with the `IO::Handle` type object.
+      The Win32 bindings model `STD_ERROR_HANDLE` as its required
+      unsigned DWORD value (`0xFFFFFFF4`) and HANDLEs as opaque pointers.
+      Redirection is transactional and fails open if the runtime calls
+      cannot be established. A headless subprocess roundtrip runs in the
+      Windows CI lane so lazy NativeCall resolution is exercised.
+    - [2026-08-13] Fragmented off-surface SGR mouse reports no longer
+      leak into focused inputs or application keybinds. Kitty can emit
+      signed coordinates while the pointer is outside the drawable
+      terminal surface (for example `\e[<0;3510;-10M`); Selkie's
+      terminal-report guard previously rejected the minus sign, then
+      dispatched the replayed bytes as ordinary keys. The recogniser
+      now accepts signed coordinates only in the strict three-field SGR
+      mouse grammar, leaving generic CSI matching unchanged. The exact
+      captured press, motion, and release triplet is covered in
+      t/99-terminal-report.rakutest.
+
 0.14.1  2026-08-12T20:03:43+01:00
     - Notcurses::Native dependency floor raised to 0.5.0 — the release
       whose prebuilt binary packs carry self-built, licence-audited

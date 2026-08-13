@@ -51,8 +51,8 @@
     "Selkie::Test::Focus": "lib/Selkie/Test/Focus.rakumod",
     "Selkie::Test::Keys": "lib/Selkie/Test/Keys.rakumod",
     "Selkie::Test::Snapshot": "lib/Selkie/Test/Snapshot.rakumod",
-    "Selkie::Test::SnapshotPlatform": "lib/Selkie/Test/SnapshotPlatform.rakumod",
     "Selkie::Test::Snapshot::Harness": "lib/Selkie/Test/Snapshot/Harness.rakumod",
+    "Selkie::Test::SnapshotPlatform": "lib/Selkie/Test/SnapshotPlatform.rakumod",
     "Selkie::Test::Store": "lib/Selkie/Test/Store.rakumod",
     "Selkie::Test::Supply": "lib/Selkie/Test/Supply.rakumod",
     "Selkie::Test::Tree": "lib/Selkie/Test/Tree.rakumod",
@@ -113,5 +113,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.14.1"
+  "version": "0.14.2"
 }
