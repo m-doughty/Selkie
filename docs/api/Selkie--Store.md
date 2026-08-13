@@ -263,7 +263,7 @@ Four kinds, chosen by what you want to do on change:
 
   * `subscribe-with-callback($id, &compute, &callback, $widget)` — same as computed, but also invokes `&callback` with the new value. Use when the widget needs to be re-configured (e.g. `set-items` on a list), not just re-rendered.
 
-All three use `$id` as a unique key — re-subscribing with the same id overwrites the previous subscription. `unsubscribe($id)` removes one by key; `unsubscribe-widget($w)` removes every subscription bound to a widget (used during widget destruction).
+All three use `$id` as a unique key — re-subscribing with the same id overwrites the previous subscription. `unsubscribe($id)` removes one by key; `unsubscribe-widget($w)` removes every subscription bound to a widget (used during widget destruction, where it fires once per widget of the torn-down subtree — it reads a widget-keyed reverse index, so its cost tracks that widget's own subscriptions rather than the size of the store).
 
 Mutation safety
 ---------------
@@ -274,7 +274,7 @@ Re-subscribing the same id during a walk (`unsubscribe('foo')` followed by `subs
 
 Mutations from outside a walk — the common case, a handler running in `!process-queue` or app code calling `unsubscribe` directly — take effect immediately as before. The defer mechanism is invisible to that path.
 
-The invariant the walks maintain: `%!subscriptions` and `%!push-subs-by-key` are never mutated while a walk is iterating them. Earlier implementations relied on `:exists` guards plus `.keys.List` snapshots, but neither survived realistic load (App::Cantina character changes cascade ~120 `unsubscribe` calls through one callback firing); the typed eager Array snapshot (`my Str:D @ids = %!subscriptions.keys`) plus the queued-mutation discipline above is what actually holds.
+The invariant the walks maintain: `%!subscriptions`, `%!push-subs-by-key`, and the by-widget reverse index are never mutated while a walk is iterating them — all three are written from the same `!do-unsubscribe` chokepoint, so the deferred flush keeps them consistent with each other rather than only with the queue. Earlier implementations relied on `:exists` guards plus `.keys.List` snapshots, but neither survived realistic load (App::Cantina character changes cascade ~120 `unsubscribe` calls through one callback firing); the typed eager Array snapshot (`my Str:D @ids = %!subscriptions.keys`) plus the queued-mutation discipline above is what actually holds.
 
 Equality semantics — content digests
 ------------------------------------
@@ -348,6 +348,10 @@ SEE ALSO
   * [Selkie::Store::Schema](Selkie--Store--Schema.md) — the typed state tree: slots, immutable writes, diffing
 
   * [Selkie::Test::Store](Selkie--Test--Store.md) — `mock-store` accepts `:state-class` / `:initial-state`
+
+### has Associative %!subs-by-widget
+
+Reverse index: `$widget.WHICH` → SetHash of the sub-ids bound to that widget. Exists so `unsubscribe-widget` — which fires once per widget of a torn-down subtree, i.e. hundreds of times per modal or screen teardown — is a hash lookup instead of a grep over every live subscription (measured at 38-40ms per dialog close in a consumer app running ~850 live subs). Keyed on `.WHICH` rather than the widget itself so the index never pins a destroyed widget alive, and because `.WHICH` equality is exactly the `===` test the grep used — including for the undefined-widget case, where subscriptions registered with a type object all share one bucket. Maintained in lockstep with `%!subscriptions`: written by `!index-widget-sub` from every `subscribe*` variant and cleared by `!do-unsubscribe`, which is the single point where an entry actually leaves `%!subscriptions` — including the deferred flush at the end of a subscription walk. Updating it at the `unsubscribe` request site instead would desync the index from the hash for the remainder of any walk.
 
 ### method enable-debug
 
@@ -475,7 +479,7 @@ method subscribe-path-callback(
 ) returns Mu
 ```
 
-Subscribe to a state path with a callback — fires `&callback($new-value)` on any real change to the path (exact, ancestor write, or descendant write that replaced the subtree). No compute function needed: the path IS the watched expression. Also marks the owning widget dirty so it re-renders after the callback configures it. Use when your widget needs reconfiguration on change (e.g. `set-items` on a list, `set-text` on a label) rather than just re-rendering the same computed output. Equivalent to `subscribe-with-callback` with a trivial compute closure, but without the per-tick closure invocation cost — push-based like `subscribe`. Change detection is digest-based, mirroring `subscribe`. Pass `:identity-check-only` when the watched path's value is replaced wholesale per write. The callback always receives the live current value; only the change-gate computes the digest.
+Subscribe to a state path with a callback — fires `&callback($new-value)` on any real change to the path (exact, ancestor write, or descendant write that replaced the subtree). No compute function needed: the path IS the watched expression. Also marks the owning widget dirty so it re-renders after the callback configures it. Use when your widget needs reconfiguration on change (e.g. `set-items` on a list, `set-text` on a label) rather than just re-rendering the same computed output. Equivalent to `subscribe-with-callback` with a trivial compute closure, but without the per-tick closure invocation cost — push-based like `subscribe`. Change detection is digest-based, mirroring `subscribe`. Pass `:identity-check-only` when the watched path's value is replaced wholesale per write. The callback always receives the live current value; only the change-gate computes the digest. **The prime calls your callback synchronously, before this method returns.** Do not call `subscribe-path-callback` again from inside that callback for an id that is currently priming — a callback that re-arms its own subscription on some condition (a cache miss, an empty payload) would otherwise recurse without bound. The store guards this: a prime re-entered for an id still inside its own prime (directly or through a cycle of subscriptions) registers the subscription but skips the nested prime, and logs the skip when debug logging is enabled.
 
 ### method subscribe-computed
 
@@ -514,6 +518,17 @@ method unsubscribe(
 
 Remove a subscription by its id. No-op if the id isn't registered. During a subscription walk (`!check-subscriptions` / `!flush-push-subs`), the actual removal is deferred to walk exit; the queued id is skipped in the dispatch loop, so an earlier callback's unsubscribe is observed in the same tick. Outside a walk, removal is immediate as before.
 
+### method index-widget-sub
+
+```raku
+method index-widget-sub(
+    Str:D $id,
+    $widget
+) returns Mu
+```
+
+Bind `$id` to `$widget` in the reverse index, first releasing whatever widget the id was previously bound to. Re-subscribing an existing id to a different widget is legal (it overwrites the `%!subscriptions` entry), so without the release step the old widget's bucket would keep a stale id and `unsubscribe-widget` would tear down a subscription that no longer belongs to it.
+
 ### method unsubscribe-widget
 
 ```raku
@@ -522,7 +537,7 @@ method unsubscribe-widget(
 ) returns Mu
 ```
 
-Remove every subscription bound to a widget. Called automatically by `Selkie::Container` when a child is removed — you rarely call this yourself.
+Remove every subscription bound to a widget. Called automatically by `Selkie::Container` when a child is removed — you rarely call this yourself. O(subs on this widget), not O(all subs), via the `%!subs-by-widget` reverse index; a widget that never subscribed has no bucket and costs one failed hash lookup. Removal itself goes through `unsubscribe`, so calling this from inside a subscription callback defers exactly like a direct `unsubscribe` does — the bucket keeps the ids until the walk's flush actually removes them, which makes a repeat call in the same walk a harmless no-op rather than a double-removal.
 
 ### method subscription-count
 

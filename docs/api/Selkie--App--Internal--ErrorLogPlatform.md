@@ -7,3 +7,4 @@ DESCRIPTION
 ===========
 
 Internal implementation detail used by `Selkie::App::Internal::ErrorLog`.
+

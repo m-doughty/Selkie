@@ -13,15 +13,16 @@ or the C<error-log> constructor argument from application code.
 
 unit role Selkie::App::Internal::ErrorLog;
 
+use NativeCall;
 use Selkie::App::Internal::ErrorLogPlatform;
 
 has Int $!saved-stderr-fd;
-has Int $!saved-windows-stderr-handle;
+has Pointer $!saved-windows-stderr-handle;
 has Bool $!windows-stderr-synchronized = False;
 has IO::Handle $!error-log-handle;
 
-my constant STD-ERROR-HANDLE = -12;
 my constant INVALID-HANDLE-VALUE = -1;
+my constant NO-STREAM-HANDLE-VALUE = -2;
 
 my Lock $ERROR-LOG-LOCK .= new;
 
@@ -84,13 +85,16 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
 
     my $saved-windows-handle;
     if IS-WINDOWS {
-        $saved-windows-handle = try windows-get-std-handle(STD-ERROR-HANDLE);
+        $saved-windows-handle = try windows-get-std-handle(
+            WINDOWS-STD-ERROR-HANDLE,
+        );
         my $log-windows-handle = try windows-get-osfhandle(2);
         my $synchronized = $saved-windows-handle.defined
             && $log-windows-handle.defined
-            && $log-windows-handle != INVALID-HANDLE-VALUE
+            && $log-windows-handle.Int != INVALID-HANDLE-VALUE
+            && $log-windows-handle.Int != NO-STREAM-HANDLE-VALUE
             && (try windows-set-std-handle(
-                STD-ERROR-HANDLE,
+                WINDOWS-STD-ERROR-HANDLE,
                 $log-windows-handle,
             ));
 
@@ -121,14 +125,14 @@ method !uninstall-error-log-unlocked(--> Nil) {
         if IS-WINDOWS && $!windows-stderr-synchronized
             && $!saved-windows-stderr-handle.defined {
             try windows-set-std-handle(
-                STD-ERROR-HANDLE,
+                WINDOWS-STD-ERROR-HANDLE,
                 $!saved-windows-stderr-handle,
             );
         }
         try fd-close($!saved-stderr-fd);
         $!saved-stderr-fd = Int;
     }
-    $!saved-windows-stderr-handle = Int;
+    $!saved-windows-stderr-handle = Pointer;
     $!windows-stderr-synchronized = False;
     self!close-error-log-handle;
 }

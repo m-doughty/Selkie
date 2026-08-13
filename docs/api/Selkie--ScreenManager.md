@@ -52,6 +52,8 @@ $app.switch-screen('login');
 $app.screen-manager.remove-screen('main');
 ```
 
+`remove-screen` unsubscribes the screen's entire widget tree from the store before destroying it, so a build-screen / remove-screen cycle leaves the store's subscription count exactly where it started. Check it with `$app.store.subscription-count` either side of the cycle if you are chasing a leak; a rising count means something in your tree holds children somewhere neither `children` nor `content` reaches.
+
 SEE ALSO
 ========
 
@@ -76,7 +78,7 @@ method remove-screen(
 ) returns Mu
 ```
 
-Remove a registered screen by name. Fails if the screen is currently active — switch to another screen first. Destroys the screen's root widget tree.
+Remove a registered screen by name. Fails if the screen is currently active — switch to another screen first. Unsubscribes the screen's entire widget tree from the store, then destroys it. The explicit `unsubscribe-subtree` is load-bearing, not belt-and- braces. `destroy` cascades through whatever each container's own `destroy` reaches, and the widgets that hold children outside `@!children` — `CardList`'s cards, `Border`/`Modal`'s content — are exactly the ones a naive cascade misses, so their subscriptions used to outlive the screen (measured at ~7 leaked subscriptions per editor open/close cycle in a consumer app, each one paying pull-check cost on every subsequent tick, forever). `unsubscribe-subtree` walks `children` **and** `content` from the root, so it reaches them regardless of how each container tears itself down.
 
 ### method switch-to
 
@@ -157,5 +159,5 @@ Propagate a terminal resize to every registered screen, not just the active one.
 method destroy() returns Mu
 ```
 
-Destroy every registered screen and clear the active screen reference. Called automatically by `Selkie::App.shutdown`.
+Destroy every registered screen and clear the active screen reference. Called automatically by `Selkie::App.shutdown`. Unsubscribes each tree first, for the same reason `remove-screen` does — a subscription that outlives its widget's plane can be fired by a store tick racing shutdown.
 

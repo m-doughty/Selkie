@@ -21,6 +21,15 @@ sub native-stderr(Str:D $message --> Nil) {
 }
 
 my $scratch = @*ARGS[0].IO;
+my Str $stage = "setup";
+CATCH {
+	default {
+		my $message = "stage=$stage\n{.message}\n{.?backtrace.?full // ''}";
+		try $scratch.add("fixture-failure.txt").spurt($message);
+		exit 1;
+	}
+}
+
 my $log-a = $scratch.add("nested path").add("first error.log");
 my $log-b = $scratch.add("second error.log");
 my $blocked = $scratch.add("not-a-file");
@@ -28,41 +37,60 @@ $blocked.mkdir;
 
 my $probe = ErrorLogProbe.new;
 my $original-windows-handle = IS-WINDOWS
-	?? windows-get-std-handle(-12)
-	!! Int;
+	?? windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE)
+	!! Pointer;
 
+sub same-handle($left, $right --> Bool:D) {
+	$left.defined && $right.defined && $left.Int == $right.Int;
+}
+
+$stage = "first install";
 $probe.install($log-a.Str);
 if IS-WINDOWS {
 	die "Win32 stderr handle was not synchronized with UCRT fd 2"
-		unless windows-get-std-handle(-12) == windows-get-osfhandle(2);
+		unless same-handle(
+			windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE),
+			windows-get-osfhandle(2),
+		);
 }
+$stage = "first redirected writes";
 $*ERR.say("raku-marker-a");
 $*ERR.flush;
 native-stderr("native-marker-a\n");
+$stage = "first uninstall";
 $probe.uninstall;
 if IS-WINDOWS {
 	die "Win32 stderr handle was not restored"
-		unless windows-get-std-handle(-12) == $original-windows-handle;
+		unless same-handle(
+			windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE),
+			$original-windows-handle,
+		);
 }
 
+$stage = "restored stderr write";
 $*ERR.say("restored-marker");
 $*ERR.flush;
 
+$stage = "blank-path install";
 $probe.install("   ");
 $*ERR.say("blank-path-marker");
 $*ERR.flush;
 $probe.uninstall;
 
+$stage = "unopenable-path install";
 $probe.install($blocked.Str);
 $*ERR.say("unopenable-path-marker");
 $*ERR.flush;
 $probe.uninstall;
 
+$stage = "second install";
 $probe.install($log-b.Str);
 $*ERR.say("raku-marker-b");
 $*ERR.flush;
 native-stderr("native-marker-b\n");
+$stage = "second uninstall";
 $probe.uninstall;
 $probe.uninstall;
 
+$stage = "complete";
 say "child-ok";

@@ -38,7 +38,10 @@ Grammar
     params  := ( digit | ';' | ':' )+          # at least one
     intermediates := ( '$' | ' ' | '!' | '"' )*
     final   := one of  c R t u S y n           # any private introducer
-             | one of  M m                     # only when private is '<'
+
+    mouse   := '<' button ';' coordinate ';' coordinate ( 'M' | 'm' )
+    button  := digit+
+    coordinate := '-'? digit+
 
     string  := ( 'P' | ']' | '_' | '^' ) body terminator   # DCS / OSC / APC / PM
     body    := any run of characters containing no ESC
@@ -47,7 +50,7 @@ Grammar
 
 `params` being mandatory and non-empty is what excludes the cursor keys: `\e[A` has no parameters and `A` is not a report final, so an arrow key that somehow arrived in pieces is passed through rather than eaten.
 
-The `M`/`m` finals are admitted only behind the `E<lt>` private introducer, where they are SGR mouse reports. Bare `\e[…m` is an SGR colour sequence — output, never input — and `\e[…M` is the X10 mouse encoding, whose payload bytes are not restricted to the parameter class and so cannot match anyway.
+The `M`/`m` finals are admitted only for the exact three-field SGR mouse shape. Coordinates may be negative: terminals can report a pointer outside the drawable plane with sequences such as `\e[E<lt>0;3510;-10M`. The sign is deliberately part of the mouse grammar, not the generic CSI parameter class. Bare `\e[…m` is an SGR colour sequence — output, never input — and `\e[…M` is the X10 mouse encoding, whose payload bytes are not restricted to the parameter class and so cannot match anyway.
 
 Deliberate losses
 -----------------
@@ -72,7 +75,7 @@ sub terminal-report-prefix(
 ) returns Int
 ```
 
-Longest control sequence the recogniser will consider. Real replies are far shorter — the longest in the wild is an XTGETTCAP answer carrying a hex-encoded terminfo string, comfortably under 128 characters. The cap exists so an unterminated `\eP…` fragment at the head of a large paste cannot turn the scan into an O(paste) walk on every burst. Private-parameter introducers permitted directly after `ESC [`. Characters a CSI parameter list may be built from. Intermediate bytes permitted between the parameters and the final. Final bytes that mark a CSI as a *report*: `c` device attributes, `R` cursor position, `t` window manipulation, `u` kitty keyboard flags, `S` XTSMGRAPHICS, `y` DECRPM, `n` device status. Extra finals allowed only behind the C<E<lt>> (SGR mouse) introducer. Introducers for the ST-terminated string sequences. Length in characters of the complete terminal report at the head of `$text`, or `0` when `$text` does not begin with one. The scan is strictly prefix-anchored and never looks past `MAX-REPORT-CHARS`: an incomplete sequence returns `0` exactly like a non-matching one, so a caller that keeps the unmatched text is keeping everything it was given. =begin code :lang<raku> terminal-report-prefix("\e[?64;1;2;6;9;15;18;21;22c"); # 26 terminal-report-prefix("\e[?1u" ~ 'hunter2'); # 5 terminal-report-prefix("\eP1+r5463=78\e\\"); # 13 terminal-report-prefix("\e[A"); # 0 — cursor up terminal-report-prefix("\e[?64;1;2"); # 0 — incomplete terminal-report-prefix('hunter2'); # 0 =end code
+Longest control sequence the recogniser will consider. Real replies are far shorter — the longest in the wild is an XTGETTCAP answer carrying a hex-encoded terminfo string, comfortably under 128 characters. The cap exists so an unterminated `\eP…` fragment at the head of a large paste cannot turn the scan into an O(paste) walk on every burst. Private-parameter introducers permitted directly after `ESC [`. Characters a CSI parameter list may be built from. Decimal digits used by the stricter SGR mouse grammar. Intermediate bytes permitted between the parameters and the final. Final bytes that mark a CSI as a *report*: `c` device attributes, `R` cursor position, `t` window manipulation, `u` kitty keyboard flags, `S` XTSMGRAPHICS, `y` DECRPM, `n` device status. Extra finals allowed only behind the C<E<lt>> (SGR mouse) introducer. Introducers for the ST-terminated string sequences. Length in characters of the complete terminal report at the head of `$text`, or `0` when `$text` does not begin with one. The scan is strictly prefix-anchored and never looks past `MAX-REPORT-CHARS`: an incomplete sequence returns `0` exactly like a non-matching one, so a caller that keeps the unmatched text is keeping everything it was given. =begin code :lang<raku> terminal-report-prefix("\e[?64;1;2;6;9;15;18;21;22c"); # 26 terminal-report-prefix("\e[?1u" ~ 'hunter2'); # 5 terminal-report-prefix("\eP1+r5463=78\e\\"); # 13 terminal-report-prefix("\e[A"); # 0 — cursor up terminal-report-prefix("\e[?64;1;2"); # 0 — incomplete terminal-report-prefix('hunter2'); # 0 =end code
 
 ### sub csi-report-prefix
 
@@ -83,6 +86,16 @@ sub csi-report-prefix(
 ```
 
 CSI branch of `terminal-report-prefix`. Walks private introducer, parameters, intermediates and final in that order, bailing out to `0` the moment a character falls outside what the position allows.
+
+### sub sgr-mouse-report-prefix
+
+```raku
+sub sgr-mouse-report-prefix(
+    Str:D $text
+) returns Int
+```
+
+SGR mouse branch of `terminal-report-prefix`. The button code is unsigned; each coordinate may carry a leading minus sign. Exactly three non-empty decimal fields separated by semicolons are required.
 
 ### sub terminal-report-strip-length
 
@@ -113,6 +126,16 @@ sub csi-viable(
 ```
 
 CSI branch of `terminal-report-viable`: viable while every character past the introducer is a private marker, a parameter character or an intermediate — i.e. while no final byte has been reached. Reaching a final byte means the sequence is over, and `terminal-report-prefix` has already ruled it out as a report.
+
+### sub sgr-mouse-viable
+
+```raku
+sub sgr-mouse-viable(
+    Str:D $text
+) returns Bool
+```
+
+True while an exact SGR mouse report is incomplete but every byte received so far is legal for its position.
 
 ### sub string-report-prefix
 

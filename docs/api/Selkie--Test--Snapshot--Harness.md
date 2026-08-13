@@ -37,6 +37,8 @@ Fork-per-scenario harness for widget snapshot testing. Each `.raku` file in the 
 
 When upstream MoarVM fixes the spesh bug we can drop `MVM_SPESH_DISABLE` but keep the subprocess isolation, since it's also useful for widget- test independence in general.
 
+**Scenarios never touch the real terminal.** Each scenario process detaches from its controlling terminal before notcurses init (see [Selkie::Test::Snapshot](Selkie--Test--Snapshot.md)), so a run from an interactive shell — or under a release tool like `mi6 release` — cannot hang on terminal query replies or churn the terminal's state 60+ times in a row.
+
 WORKFLOW
 ========
 

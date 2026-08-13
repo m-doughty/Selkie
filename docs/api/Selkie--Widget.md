@@ -143,6 +143,15 @@ Do not override
 
   * `set-viewport` — called by parent layouts
 
+  * `reposition` — called by parent layouts; it is also where the `is-parked` latch is maintained
+
+Parking
+-------
+
+`park` moves a widget's plane to `park-y` (10,000 rows down, far past any real terminal) so notcurses clips it away while its state survives intact — that's how screen swaps and off-screen list cards work. Containers override `park` to recurse; widgets holding native resources whose visibility does not follow plane position (notably [Selkie::Widget::Image](Selkie--Widget--Image.md)'s sprixel) override it to release them.
+
+`is-parked` reports the latch, maintained by `reposition` / `init-plane` / `adopt-plane`. Because notcurses carries bound child planes along with their parent, a parked widget's whole subtree is off-screen whatever each descendant's own latch says — which is what makes it a sound prune point for tree walks that only care about on-screen widgets. It is **not** a general visibility test: an unparked widget can still be clipped away by an ancestor. Use `effective-bounds` for that.
+
 Alpha and the plane base
 ------------------------
 
@@ -336,6 +345,8 @@ method render() {
 }
 ```
 
+Subscriptions are released for you on the usual teardown routes: `destroy` unsubscribes the widget (from `!destroy-plane`, the universal chokepoint), and `Selkie::Container.remove` / `.clear` unsubscribe the removed child's whole subtree first. If you tear a subtree down some other way — you built it yourself and are about to drop it, or you are a container-like widget with your own destroy route — call `unsubscribe-subtree` on its root before destroying, and subscriptions cannot outlive the planes they would render into.
+
 SEE ALSO
 ========
 
@@ -358,6 +369,10 @@ A monotonically-increasing integer identifier unique to each widget instance. As
 ### has Selkie::Widget $.parent
 
 The containing widget, set by the parent layout when this widget is added to it. Read-only in practice — layouts manage this — but exposed as `is rw` so internal helpers can reparent.
+
+### has Bool $!parked
+
+Park latch, maintained by `reposition` / `init-plane` / `adopt-plane`: True from the moment the widget is moved to `park-y` or beyond, False again as soon as anything moves it back into the parent's coordinate space. **Not** a second source of truth for position — it's a cheap restatement of "`$!y` is at or past the park line" so tree walks can skip whole off-screen subtrees without re-deriving that per node. Note that `abs-y` deliberately does **not** track parking: parking is a plane move, and the layout pass that would refresh `abs-y` is exactly the pass a parked widget doesn't get. That asymmetry is why a parked card keeps stale on-screen `abs-y` coordinates, and why a rect walk that trusts them alone dirties widgets that own no cells. See `is-parked`.
 
 ### has Selkie::Sizing::Sizing $.sizing
 
@@ -462,6 +477,14 @@ method viewport-cols() returns UInt
 ```
 
 Number of columns actually visible on screen. See `viewport-rows`.
+
+### method is-parked
+
+```raku
+method is-parked() returns Bool
+```
+
+True when this widget has been moved to (or past) `park-y` and nothing has moved it back — i.e. `park` was called and no subsequent `reposition` / `init-plane` / `adopt-plane` re-placed it. Because notcurses carries bound child planes along with their parent, a parked widget's **entire subtree** is off-screen regardless of each descendant's own latch, so this is a sound prune point for tree walks that only care about on-screen widgets (see `Selkie::Tree`'s `mark-widgets-in-rect-dirty`). One deliberate exception: [Selkie::Widget::Image](Selkie--Widget--Image.md) overrides `park` to tear its sprixel down and **not** move its own plane (its ancestors' cascade carries it), so an Image's own latch stays clear while parked. That costs nothing — an Image is a leaf, and the ancestor that did move is where the prune happens. Do not use it as a visibility test in a renderer: a widget can be unparked and still be clipped away by an ancestor. For that question use `effective-bounds` (or, for sprixels, live notcurses geometry — see [Selkie::Widget::Image](Selkie--Widget--Image.md)).
 
 ### method effective-bounds
 
@@ -595,6 +618,16 @@ method set-store(
 ```
 
 Attach a store to this widget. Called automatically by parent containers when a widget is added to the tree and a store exists. Recursively propagates to children and Border/Modal content. Fires `on-store-attached` on the widget if implemented. You shouldn't need to call this directly — just add the widget to a tree that has a store.
+
+### method unsubscribe-subtree
+
+```raku
+method unsubscribe-subtree(
+    $fallback-store = Nil
+) returns Nil
+```
+
+Drop every store subscription held by this widget **and its entire subtree**, without destroying anything. Call it immediately before tearing a subtree down when the teardown isn't already routed through `Selkie::Container.remove` / `.clear` — most notably `Selkie::ScreenManager.remove-screen`, which destroys a whole screen root. The walk reaches children through the same duck-typed `children` / `content` pair `set-store` uses, deliberately **not** a `~~ Selkie::Container` test: `Selkie::Widget::CardList` and `ViewportedCardList` expose their cards through a `children` override without composing `Container`, and Border / Modal hold their child under `content`. Missing any of those is the classic shape of this bug — subscriptions surviving on widgets whose planes are already freed, so the next store tick renders into a dead plane. `$fallback-store` is used only for widgets with no store of their own, and is passed down the walk (so a subtree inherits the nearest ancestor's store). It covers the case where a subtree was built and subscribed against an app store that never got propagated into it, which would otherwise leave those subscriptions behind. Idempotent, and safe to call from inside a subscription callback — `Selkie::Store.unsubscribe-widget` defers during a walk.
 
 ### method dispatch
 

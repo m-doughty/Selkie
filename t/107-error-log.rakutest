@@ -17,7 +17,7 @@ sub remove-tree(IO::Path:D $path --> Nil) {
 }
 
 subtest "fd API dispatch selects the owning runtime" => {
-	plan 2;
+	plan 3;
 
 	is-deeply fd-api-spec(False), Map.new(
 		library => Str,
@@ -32,6 +32,10 @@ subtest "fd API dispatch selects the owning runtime" => {
 		dup2    => "_dup2",
 		close   => "_close",
 	), "Windows resolves underscored symbols from MoarVM's UCRT";
+
+	is Selkie::App::Internal::ErrorLogPlatform::WINDOWS-STD-ERROR-HANDLE,
+		0xFFFF_FFF4,
+		"Win32 stderr selector is the unsigned DWORD value";
 };
 
 my $scratch = $*TMPDIR.add("selkie-error-log-{$*PID}-{(^1_000_000).pick}");
@@ -42,20 +46,24 @@ my $fixture = $?FILE.IO.parent.add("fixtures").add("error-log-roundtrip.raku");
 my $proc = run $*EXECUTABLE, "-Ilib", $fixture.Str, $scratch.Str, :out, :err;
 my $stdout = $proc.out.slurp(:close);
 my $stderr = $proc.err.slurp(:close);
+my $failure-path = $scratch.add("fixture-failure.txt");
+my $fixture-failure = $failure-path.e ?? $failure-path.slurp !! "";
 
 subtest "redirect and restore are isolated in a subprocess" => {
 	plan 6;
 
 	is $proc.exitcode, 0, "roundtrip probe exits successfully"
-		or diag "stdout:\n$stdout\nstderr:\n$stderr";
+		or diag "stdout:\n$stdout\nstderr:\n$stderr\nfixture:\n$fixture-failure";
 	is $stdout, "child-ok\n", "probe reaches the end";
 
-	my $log-a = $scratch.add("nested path").add("first error.log").slurp;
+	my $log-a-path = $scratch.add("nested path").add("first error.log");
+	my $log-a = $log-a-path.e ?? $log-a-path.slurp !! "";
 	like $log-a, /^ "=== session " /, "install creates the parent and writes a session banner";
 	like $log-a, / "raku-marker-a" \n "native-marker-a" /,
 		"Raku and native fd 2 writes reach the first log";
 
-	my $log-b = $scratch.add("second error.log").slurp;
+	my $log-b-path = $scratch.add("second error.log");
+	my $log-b = $log-b-path.e ?? $log-b-path.slurp !! "";
 	like $log-b, / "raku-marker-b" \n "native-marker-b" /,
 		"a later install redirects both write paths to the new log";
 	unlike $log-a, / "marker-b" /,

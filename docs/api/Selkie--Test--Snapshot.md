@@ -33,6 +33,8 @@ Classic snapshot-testing pattern (Rails' `rspec-snapshot`, Jest's `toMatchSnapsh
 
 Under the hood:
 
+  * Detaches from the controlling terminal (POSIX `setsid`) so notcurses cannot reach the developer's real terminal via `/dev/tty`. Without this, notcurses interrogates the controlling terminal during init and blocks *without timeout* on the query replies — a lost or fragmented reply (tmux fragments them) hangs the test process forever, and a garbled one can degrade init into a blank render. Detached, init is deterministic everywhere.
+
   * Initialises notcurses against stdout in headless mode (no alternate screen, no signal handlers, banners suppressed, stderr redirected to silence notcurses shutdown chatter).
 
   * Sizes the stdplane to the requested dimensions.
@@ -138,7 +140,9 @@ CAVEATS
 
   * **Real notcurses init.** Each call spins notcurses up and tears it down. ~50-100ms per snapshot. For small test suites this is fine; for large ones, group related snapshots in the same test and share context if performance matters.
 
-  * **Headless-friendly.** Init is done against a pipe-compatible output, so tests run in CI without a TTY. Output to stderr is silenced during init/stop to avoid the notcurses "signals weren't registered" diagnostic leaking into TAP.
+  * **Headless-friendly.** Init is done against a pipe-compatible output and the process detaches from its controlling terminal first, so tests behave identically in CI, under a release tool, and in an interactive shell — notcurses never queries (or mutates) the real terminal. Output to stderr is silenced during init/stop to avoid the notcurses "signals weren't registered" diagnostic leaking into TAP.
+
+  * **Debugging against a real terminal.** Set `SELKIE_SNAPSHOT_ATTACH_TTY=1` to skip the detach and let notcurses interrogate the controlling terminal as it would in a live app. Expect terminal-dependent behavior (and possible hangs if replies are fragmented) — this is a debugging aid, not a test mode. A scenario launched directly from an interactive shell is a process-group leader, where `setsid` cannot apply; that standalone case is always attached.
 
 SEE ALSO
 ========
@@ -147,13 +151,10 @@ SEE ALSO
 
   * [Selkie::Test::Focus](Selkie--Test--Focus.md) — focus-gated rendering paths
 
-### sub fopen
+### sub ensure-null-fp
 
 ```raku
-sub fopen(
-    Str $,
-    Str $
-) returns NativeCall::Types::Pointer
+sub ensure-null-fp() returns NativeCall::Types::Pointer
 ```
 
 Marker line that identifies a styled snapshot. The fork-per-scenario harness (`Selkie::Test::Snapshot::Harness`) detects this on the first line of subprocess stdout and routes the golden file to a separate `golden-styled/` subdirectory. Plain snapshots without this marker continue to use the existing `golden/` subdirectory.

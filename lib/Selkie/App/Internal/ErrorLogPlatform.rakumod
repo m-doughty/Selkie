@@ -36,6 +36,7 @@ our sub fd-api-spec(Bool:D $is-win --> Map:D) is export(:test) {
 }
 
 our constant IS-WINDOWS is export = $*DISTRO.is-win;
+our constant WINDOWS-STD-ERROR-HANDLE is export = 0xFFFF_FFF4;
 my constant FD-API = fd-api-spec(IS-WINDOWS);
 
 our sub fd-dup(int32 --> int32) is export
@@ -49,9 +50,13 @@ our sub fd-close(int32 --> int32) is export
 # MoarVM write through the UCRT descriptor; native libraries loaded after
 # this point commonly initialize stderr from GetStdHandle instead.  Updating
 # both covers those two independently-cached views of standard error.
-our sub windows-get-osfhandle(int32 --> int64) is export
+our sub windows-get-osfhandle(int32 --> Pointer) is export
 	is native("ucrtbase") is symbol("_get_osfhandle") { * }
-our sub windows-get-std-handle(int32 --> int64) is export
+# GetStdHandle and SetStdHandle take a DWORD, not a signed integer.  The
+# standard-handle constants are C casts such as ((DWORD)-12), whose value at
+# the ABI boundary is the unsigned 32-bit integer 0xFFFFFFF4.  Passing -12 as
+# an int32 is not portable through foreign-function interfaces.
+our sub windows-get-std-handle(uint32 --> Pointer) is export
 	is native("kernel32") is symbol("GetStdHandle") { * }
-our sub windows-set-std-handle(int32, int64 --> int32) is export
+our sub windows-set-std-handle(uint32, Pointer --> int32) is export
 	is native("kernel32") is symbol("SetStdHandle") { * }
