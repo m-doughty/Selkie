@@ -48,15 +48,15 @@ method !close-error-log-handle(--> Nil) {
 
 method !replace-process-stderr(IO::Handle:D $handle --> Nil) {
     $!saved-process-stderr = PROCESS::<$ERR>;
-    PROCESS::<$ERR> := $handle;
+    # Preserve Rakudo's process-level Scalar. Binding the symbol with := to a
+    # method parameter or attribute container gives PROCESS::<$ERR> that
+    # container's lifetime and can hang Windows during write or finalization.
+    PROCESS::<$ERR> = $handle;
 }
 
 method !restore-process-stderr(--> Nil) {
     if $!saved-process-stderr.defined {
-        # Decontainerize the attribute before binding. Binding PROCESS::<$ERR>
-        # to the attribute container itself would make the clear below also
-        # replace the restored process handle with the IO::Handle type object.
-        PROCESS::<$ERR> := $!saved-process-stderr<>;
+        PROCESS::<$ERR> = $!saved-process-stderr;
         $!saved-process-stderr = IO::Handle;
     }
 }

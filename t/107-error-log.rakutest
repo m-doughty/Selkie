@@ -44,17 +44,34 @@ $scratch.mkdir;
 END remove-tree($scratch);
 
 my $fixture = $?FILE.IO.parent.add("fixtures").add("error-log-roundtrip.raku");
-my $proc = run $*EXECUTABLE, "-Ilib", $fixture.Str, $scratch.Str, :out, :err;
-my $stdout = $proc.out.slurp(:close);
-my $stderr = $proc.err.slurp(:close);
+my $child = Proc::Async.new($*EXECUTABLE, "-Ilib", $fixture.Str, $scratch.Str);
+my Str $stdout = "";
+my Str $stderr = "";
+my Lock $output-lock .= new;
+$child.stdout.tap(-> $chunk { $output-lock.protect: { $stdout ~= $chunk } });
+$child.stderr.tap(-> $chunk { $output-lock.protect: { $stderr ~= $chunk } });
+my $done = $child.start;
+await Promise.anyof($done, Promise.in(20));
+my Bool $timed-out = $done.status === Planned;
+if $timed-out {
+	try $child.kill(Signal::SIGKILL);
+	await Promise.anyof($done, Promise.in(5));
+}
+$stdout = $output-lock.protect: { $stdout };
+$stderr = $output-lock.protect: { $stderr };
+my $exitcode = $done.status === Kept ?? $done.result.exitcode !! -1;
 my $failure-path = $scratch.add("fixture-failure.txt");
 my $fixture-failure = $failure-path.e ?? $failure-path.slurp !! "";
+my $stage-path = $scratch.add("fixture-stage.txt");
+my $last-stage = $stage-path.e ?? $stage-path.slurp.chomp !! "not started";
 
 subtest "redirect and restore are isolated in a subprocess" => {
-	plan 6;
+	plan 7;
 
-	is $proc.exitcode, 0, "roundtrip probe exits successfully"
-		or diag "stdout:\n$stdout\nstderr:\n$stderr\nfixture:\n$fixture-failure";
+	ok !$timed-out, "roundtrip probe completes within 20 seconds"
+		or diag "last stage: $last-stage";
+	is $exitcode, 0, "roundtrip probe exits successfully"
+		or diag "stdout:\n$stdout\nstderr:\n$stderr\nlast stage: $last-stage\nfixture:\n$fixture-failure";
 	is $stdout, "child-ok\n", "probe reaches the end";
 
 	my $log-a-path = $scratch.add("nested path").add("first error.log");

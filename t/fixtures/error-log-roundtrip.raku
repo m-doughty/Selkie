@@ -37,6 +37,12 @@ sub native-stderr(Str:D $message --> Nil) {
 
 my $scratch = @*ARGS[0].IO;
 my Str $stage = "setup";
+my $stage-path = $scratch.add("fixture-stage.txt");
+sub enter-stage(Str:D $next --> Nil) {
+	$stage = $next;
+	try $stage-path.spurt("$stage\n");
+}
+enter-stage($stage);
 CATCH {
 	default {
 		my $message = "stage=$stage\n{.message}\n{.?backtrace.?full // ''}";
@@ -60,31 +66,37 @@ my $original-windows-handle = IS-WINDOWS
 # container-aliasing regressions in restoration.
 my $process-log = $scratch.add("process error.log");
 my $process-handle = open $process-log, :w;
-$stage = "process stderr replacement";
+enter-stage("process stderr replacement");
 $probe.replace-process-stderr($process-handle);
+enter-stage("process stderr redirected say");
 $*ERR.say("process-redirected-marker");
+enter-stage("process stderr redirected flush");
 $*ERR.flush;
+enter-stage("process stderr restore");
 $probe.restore-process-stderr;
+enter-stage("process stderr replacement handle close");
 $process-handle.close;
+enter-stage("process stderr restored say");
 $*ERR.say("process-restored-marker");
+enter-stage("process stderr restored flush");
 $*ERR.flush;
 
 sub same-handle($left, $right --> Bool:D) {
 	$left.defined && $right.defined && $left.Int == $right.Int;
 }
 
-$stage = "first install";
+enter-stage("first install");
 $probe.install($log-a.Str);
 if IS-WINDOWS {
 	my $installed = windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE);
 	die "Win32 stderr handle was not replaced"
 		if same-handle($installed, $original-windows-handle);
 }
-$stage = "first redirected writes";
+enter-stage("first redirected writes");
 $*ERR.say("raku-marker-a");
 $*ERR.flush;
 native-stderr("native-marker-a\n");
-$stage = "first uninstall";
+enter-stage("first uninstall");
 $probe.uninstall;
 if IS-WINDOWS {
 	die "Win32 stderr handle was not restored"
@@ -94,31 +106,31 @@ if IS-WINDOWS {
 		);
 }
 
-$stage = "restored stderr write";
+enter-stage("restored stderr write");
 $*ERR.say("restored-marker");
 $*ERR.flush;
 native-stderr("native-restored-marker\n");
 
-$stage = "blank-path install";
+enter-stage("blank-path install");
 $probe.install("   ");
 $*ERR.say("blank-path-marker");
 $*ERR.flush;
 $probe.uninstall;
 
-$stage = "unopenable-path install";
+enter-stage("unopenable-path install");
 $probe.install($blocked.Str);
 $*ERR.say("unopenable-path-marker");
 $*ERR.flush;
 $probe.uninstall;
 
-$stage = "second install";
+enter-stage("second install");
 $probe.install($log-b.Str);
 $*ERR.say("raku-marker-b");
 $*ERR.flush;
 native-stderr("native-marker-b\n");
-$stage = "second uninstall";
+enter-stage("second uninstall");
 $probe.uninstall;
 $probe.uninstall;
 
-$stage = "complete";
+enter-stage("complete");
 say "child-ok";
