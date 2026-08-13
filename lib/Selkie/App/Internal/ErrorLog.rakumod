@@ -46,6 +46,21 @@ method !close-error-log-handle(--> Nil) {
     }
 }
 
+method !replace-process-stderr(IO::Handle:D $handle --> Nil) {
+    $!saved-process-stderr = PROCESS::<$ERR>;
+    PROCESS::<$ERR> := $handle;
+}
+
+method !restore-process-stderr(--> Nil) {
+    if $!saved-process-stderr.defined {
+        # Decontainerize the attribute before binding. Binding PROCESS::<$ERR>
+        # to the attribute container itself would make the clear below also
+        # replace the restored process handle with the IO::Handle type object.
+        PROCESS::<$ERR> := $!saved-process-stderr<>;
+        $!saved-process-stderr = IO::Handle;
+    }
+}
+
 method !install-error-log-unlocked(Str:D $path --> Nil) {
     my Str $clean-path = $path.trim;
     return if $clean-path.chars == 0;
@@ -98,11 +113,10 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
             return;
         }
 
-        $!saved-process-stderr = PROCESS::<$ERR>;
         $!saved-windows-stderr-handle = $saved-windows-handle;
         $!windows-error-log-handle = $log-windows-handle;
         $!windows-stderr-synchronized = True;
-        PROCESS::<$ERR> := $handle;
+        self!replace-process-stderr($handle);
         return;
     }
 
@@ -140,8 +154,7 @@ method !install-error-log(Str:D $path --> Nil) {
 
 method !uninstall-error-log-unlocked(--> Nil) {
     if IS-WINDOWS && $!windows-stderr-synchronized {
-        PROCESS::<$ERR> := $!saved-process-stderr
-            if $!saved-process-stderr.defined;
+        self!restore-process-stderr;
         my $restored = $!saved-windows-stderr-handle.defined
             && (try windows-set-std-handle(
                 WINDOWS-STD-ERROR-HANDLE,
@@ -152,7 +165,6 @@ method !uninstall-error-log-unlocked(--> Nil) {
         try windows-close-handle($!windows-error-log-handle)
             if $restored && $!windows-error-log-handle.defined;
 
-        $!saved-process-stderr = IO::Handle;
         $!saved-windows-stderr-handle = Pointer;
         $!windows-error-log-handle = Pointer;
         $!windows-stderr-synchronized = False;

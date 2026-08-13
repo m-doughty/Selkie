@@ -6,6 +6,10 @@ use Selkie::App::Internal::ErrorLogPlatform;
 class ErrorLogProbe does Selkie::App::Internal::ErrorLog {
 	method install(Str:D $path --> Nil) { self!install-error-log($path) }
 	method uninstall(--> Nil) { self!uninstall-error-log }
+	method replace-process-stderr(IO::Handle:D $handle --> Nil) {
+		self!replace-process-stderr($handle)
+	}
+	method restore-process-stderr(--> Nil) { self!restore-process-stderr }
 }
 
 sub posix-write(int32, Str, size_t --> ssize_t)
@@ -50,6 +54,20 @@ my $probe = ErrorLogProbe.new;
 my $original-windows-handle = IS-WINDOWS
 	?? windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE)
 	!! Pointer;
+
+# Exercise the PROCESS::<$ERR> swap on every host. The production error-log
+# path uses it only on Windows, so a POSIX-only suite would otherwise miss
+# container-aliasing regressions in restoration.
+my $process-log = $scratch.add("process error.log");
+my $process-handle = open $process-log, :w;
+$stage = "process stderr replacement";
+$probe.replace-process-stderr($process-handle);
+$*ERR.say("process-redirected-marker");
+$*ERR.flush;
+$probe.restore-process-stderr;
+$process-handle.close;
+$*ERR.say("process-restored-marker");
+$*ERR.flush;
 
 sub same-handle($left, $right --> Bool:D) {
 	$left.defined && $right.defined && $left.Int == $right.Int;

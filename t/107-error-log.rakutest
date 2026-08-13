@@ -72,8 +72,14 @@ subtest "redirect and restore are isolated in a subprocess" => {
 };
 
 subtest "disabled and failed installs leave stderr usable" => {
-	plan 5;
+	plan 7;
 
+	my $process-log-path = $scratch.add("process error.log");
+	my $process-log = $process-log-path.e ?? $process-log-path.slurp !! "";
+	like $process-log, / "process-redirected-marker" /,
+		"the process stderr helper redirects writes";
+	like $stderr, / "process-restored-marker" /,
+		"the process stderr helper restores an independent handle value";
 	like $stderr, / "restored-marker" \n "native-restored-marker" /,
 		"uninstall restores both platform stderr views";
 	like $stderr, / "blank-path-marker" /, "a blank path is a no-op";
