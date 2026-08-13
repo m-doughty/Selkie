@@ -202,8 +202,8 @@ constant STYLED-SNAPSHOT-MARKER is export = '=== styled-snapshot v1 ===';
 # notcurses writes terminal init/restore sequences to the FILE* it's
 # given (stdout by default). Under prove6 this corrupts TAP parsing.
 # Pass notcurses its own null-device FILE* so it writes there instead of
-# stdout — fds 1 and 2 are never touched. SnapshotPlatform keeps fopen and
-# the descriptor operations on the same UCRT table on Windows.
+# stdout. POSIX additionally redirects fd 1 and 2; Windows deliberately does
+# not cross MoarVM's private CRT descriptor boundary.
 
 my Pointer $null-fp;
 sub ensure-null-fp(--> Pointer) {
@@ -213,15 +213,17 @@ sub ensure-null-fp(--> Pointer) {
     $null-fp;
 }
 
-# Redirect fd 1 & 2 to the platform null device at RUNTIME, in every
-# process that uses this module. Has to be an INIT phaser — mainline `my $foo =
+# On POSIX, redirect fd 1 & 2 to the null device at RUNTIME, in every process
+# that uses this module. Windows must not cross MoarVM's private /MT CRT
+# descriptor boundary; its notcurses output is isolated by the NUL FILE*
+# passed directly to notcurses_init. Has to be an INIT phaser — mainline `my $foo =
 # dup(1)` at module top level runs during PRECOMPILATION in a child
 # process and gets cached; in the consumer process that loads the
 # precomp, the expression doesn't re-execute, so our dup2 never
 # actually runs in the process we care about. INIT guarantees
 # runtime execution in every process.
 #
-# After this block runs:
+# After this block runs on POSIX:
 #   - fd 1 and fd 2 point at the platform null device; C-level writes (notcurses,
 #     libc) go nowhere.
 #   - Raku's $*OUT is reopened on a fd-backed path pointing to the
@@ -231,33 +233,35 @@ sub ensure-null-fp(--> Pointer) {
 my int32 $saved-stdout-fd = -1;
 
 INIT {
-    # Use fopen + fileno rather than open(2) because open() is
-    # variadic on macOS (int open(const char*, int, ...)) and Raku's
-    # NativeCall can't reliably call variadic functions. fopen
-    # returns a FILE*; fileno extracts the underlying fd.
-    $saved-stdout-fd = snapshot-dup(1);
-    my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
-    if $null-fp.defined {
-        my int32 $null-fd = snapshot-fileno($null-fp);
-        if $null-fd >= 0 {
-            snapshot-dup2($null-fd, 1);
-            snapshot-dup2($null-fd, 2);
-        }
-    }
-
-    my Bool $rerouted = False;
-    for "/dev/fd/$saved-stdout-fd", "/proc/self/fd/$saved-stdout-fd" -> $path {
-        if $path.IO.e {
-            try {
-                $*OUT = open($path, :w);
-                $rerouted = True;
-                last;
+    unless IS-WINDOWS {
+        # Use fopen + fileno rather than open(2) because open() is
+        # variadic on macOS (int open(const char*, int, ...)) and Raku's
+        # NativeCall can't reliably call variadic functions. fopen
+        # returns a FILE*; fileno extracts the underlying fd.
+        $saved-stdout-fd = snapshot-dup(1);
+        my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
+        if $null-fp.defined {
+            my int32 $null-fd = snapshot-fileno($null-fp);
+            if $null-fd >= 0 {
+                snapshot-dup2($null-fd, 1);
+                snapshot-dup2($null-fd, 2);
             }
         }
-    }
 
-    unless $rerouted {
-        snapshot-dup2($saved-stdout-fd, 1);
+        my Bool $rerouted = False;
+        for "/dev/fd/$saved-stdout-fd", "/proc/self/fd/$saved-stdout-fd" -> $path {
+            if $path.IO.e {
+                try {
+                    $*OUT = open($path, :w);
+                    $rerouted = True;
+                    last;
+                }
+            }
+        }
+
+        unless $rerouted {
+            snapshot-dup2($saved-stdout-fd, 1);
+        }
     }
 }
 
@@ -351,12 +355,14 @@ END {
     # side effects can get baked into the precomp artifact and
     # never re-run in consumer processes.
     if $nc-shared {
-        my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
-        if $null-fp.defined {
-            my int32 $null-fd = snapshot-fileno($null-fp);
-            if $null-fd >= 0 {
-                snapshot-dup2($null-fd, 1);
-                snapshot-dup2($null-fd, 2);
+        unless IS-WINDOWS {
+            my Pointer $null-fp = snapshot-fopen(NULL-PATH, 'w');
+            if $null-fp.defined {
+                my int32 $null-fd = snapshot-fileno($null-fp);
+                if $null-fd >= 0 {
+                    snapshot-dup2($null-fd, 1);
+                    snapshot-dup2($null-fd, 2);
+                }
             }
         }
         notcurses_stop($nc-shared);

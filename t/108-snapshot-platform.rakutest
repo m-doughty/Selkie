@@ -20,9 +20,6 @@ subtest "snapshot I/O dispatch selects one owning runtime" => {
 	is-deeply snapshot-io-api-spec(True), Map.new(
 		library   => "ucrtbase",
 		fopen     => "fopen",
-		fileno    => "_fileno",
-		dup       => "_dup",
-		dup2      => "_dup2",
 		null-path => "NUL",
-	), "Windows keeps fopen and underscored fd calls on the UCRT";
+	), "Windows only obtains notcurses' NUL FILE* from the UCRT";
 };

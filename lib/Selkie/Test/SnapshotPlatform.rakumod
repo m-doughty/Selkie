@@ -14,17 +14,15 @@ unit module Selkie::Test::SnapshotPlatform;
 
 use NativeCall;
 
-# MoarVM's sync-file implementation stores a CRT `int fd` on Windows and
-# uses the Universal CRT in official Rakudo builds.  fopen and the descriptor
-# operations must all use that same CRT; msvcrt.dll owns a separate fd table.
+# Official Windows MoarVM builds use a private /MT CRT. Snapshot may pass a
+# ucrtbase FILE* to the dynamically-linked notcurses library, but it must not
+# use that CRT's descriptor operations on MoarVM's fd 1 or 2. The descriptor
+# bindings below are POSIX-only and every call is gated by IS-WINDOWS.
 our sub snapshot-io-api-spec(Bool:D $is-win --> Map:D) is export(:test) {
 	$is-win
 		?? Map.new(
 			library   => "ucrtbase",
 			fopen     => "fopen",
-			fileno    => "_fileno",
-			dup       => "_dup",
-			dup2      => "_dup2",
 			null-path => "NUL",
 		)
 		!! Map.new(
@@ -43,12 +41,16 @@ our constant NULL-PATH is export = SNAPSHOT-IO-API<null-path>;
 
 our sub snapshot-fopen(Str, Str --> Pointer) is export
 	is native(SNAPSHOT-IO-API<library>) is symbol(SNAPSHOT-IO-API<fopen>) { * }
+our sub snapshot-fclose(Pointer --> int32) is export
+	is native(SNAPSHOT-IO-API<library>) is symbol("fclose") { * }
+# POSIX-only. NativeCall resolves lazily, and Snapshot gates every call on
+# IS-WINDOWS before reaching these process-library bindings.
 our sub snapshot-fileno(Pointer --> int32) is export
-	is native(SNAPSHOT-IO-API<library>) is symbol(SNAPSHOT-IO-API<fileno>) { * }
+	is native(Str) is symbol("fileno") { * }
 our sub snapshot-dup(int32 --> int32) is export
-	is native(SNAPSHOT-IO-API<library>) is symbol(SNAPSHOT-IO-API<dup>) { * }
+	is native(Str) is symbol("dup") { * }
 our sub snapshot-dup2(int32, int32 --> int32) is export
-	is native(SNAPSHOT-IO-API<library>) is symbol(SNAPSHOT-IO-API<dup2>) { * }
+	is native(Str) is symbol("dup2") { * }
 
 # POSIX-only. NativeCall resolves lazily, and Snapshot gates every call on
 # IS-WINDOWS before reaching this binding.

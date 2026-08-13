@@ -16,22 +16,23 @@ sub remove-tree(IO::Path:D $path --> Nil) {
 	}
 }
 
-subtest "fd API dispatch selects the owning runtime" => {
+subtest "error-log dispatch selects a safe platform API" => {
 	plan 3;
 
-	is-deeply fd-api-spec(False), Map.new(
+	is-deeply error-log-api-spec(False), Map.new(
+		api     => "posix",
 		library => Str,
 		dup     => "dup",
 		dup2    => "dup2",
 		close   => "close",
 	), "POSIX resolves unprefixed symbols from the process image";
 
-	is-deeply fd-api-spec(True), Map.new(
-		library => "ucrtbase",
-		dup     => "_dup",
-		dup2    => "_dup2",
-		close   => "_close",
-	), "Windows resolves underscored symbols from MoarVM's UCRT";
+	is-deeply error-log-api-spec(True), Map.new(
+		api          => "win32",
+		library      => "kernel32",
+		create-file  => "CreateFileW",
+		close-handle => "CloseHandle",
+	), "Windows avoids MoarVM's private CRT descriptor table";
 
 	is Selkie::App::Internal::ErrorLogPlatform::WINDOWS-STD-ERROR-HANDLE,
 		0xFFFF_FFF4,
@@ -60,12 +61,12 @@ subtest "redirect and restore are isolated in a subprocess" => {
 	my $log-a = $log-a-path.e ?? $log-a-path.slurp !! "";
 	like $log-a, /^ "=== session " /, "install creates the parent and writes a session banner";
 	like $log-a, / "raku-marker-a" \n "native-marker-a" /,
-		"Raku and native fd 2 writes reach the first log";
+		"Raku and platform-native stderr writes reach the first log";
 
 	my $log-b-path = $scratch.add("second error.log");
 	my $log-b = $log-b-path.e ?? $log-b-path.slurp !! "";
 	like $log-b, / "raku-marker-b" \n "native-marker-b" /,
-		"a later install redirects both write paths to the new log";
+		"a later install redirects both stderr views to the new log";
 	unlike $log-a, / "marker-b" /,
 		"switching logs leaves no stale redirect to the old file";
 };
@@ -73,7 +74,8 @@ subtest "redirect and restore are isolated in a subprocess" => {
 subtest "disabled and failed installs leave stderr usable" => {
 	plan 5;
 
-	like $stderr, / "restored-marker" /, "uninstall restores the original stderr";
+	like $stderr, / "restored-marker" \n "native-restored-marker" /,
+		"uninstall restores both platform stderr views";
 	like $stderr, / "blank-path-marker" /, "a blank path is a no-op";
 	like $stderr, / "unopenable-path-marker" /,
 		"an unopenable path fails open without breaking stderr";

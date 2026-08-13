@@ -10,13 +10,24 @@ class ErrorLogProbe does Selkie::App::Internal::ErrorLog {
 
 sub posix-write(int32, Str, size_t --> ssize_t)
 	is native is symbol("write") { * }
-sub windows-write(int32, Str, uint32 --> int32)
-	is native("ucrtbase") is symbol("_write") { * }
+sub windows-write-file(Pointer, Str, uint32, uint32 is rw, Pointer --> int32)
+	is native("kernel32") is symbol("WriteFile") { * }
 
 sub native-stderr(Str:D $message --> Nil) {
-	my $written = $*DISTRO.is-win
-		?? windows-write(2, $message, $message.encode.bytes)
-		!! posix-write(2, $message, $message.encode.bytes);
+	my $written = $message.encode.bytes;
+	if $*DISTRO.is-win {
+		my uint32 $count = 0;
+		my $ok = windows-write-file(
+			windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE),
+			$message,
+			$written,
+			$count,
+			Pointer,
+		);
+		die "native stderr write failed" unless $ok && $count == $written;
+		return;
+	}
+	$written = posix-write(2, $message, $written);
 	die "native stderr write failed" unless $written == $message.encode.bytes;
 }
 
@@ -47,11 +58,9 @@ sub same-handle($left, $right --> Bool:D) {
 $stage = "first install";
 $probe.install($log-a.Str);
 if IS-WINDOWS {
-	die "Win32 stderr handle was not synchronized with UCRT fd 2"
-		unless same-handle(
-			windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE),
-			windows-get-osfhandle(2),
-		);
+	my $installed = windows-get-std-handle(WINDOWS-STD-ERROR-HANDLE);
+	die "Win32 stderr handle was not replaced"
+		if same-handle($installed, $original-windows-handle);
 }
 $stage = "first redirected writes";
 $*ERR.say("raku-marker-a");
@@ -70,6 +79,7 @@ if IS-WINDOWS {
 $stage = "restored stderr write";
 $*ERR.say("restored-marker");
 $*ERR.flush;
+native-stderr("native-restored-marker\n");
 
 $stage = "blank-path install";
 $probe.install("   ");

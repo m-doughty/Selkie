@@ -460,22 +460,22 @@ has Num $.sprixel-refresh-idle-threshold;
     re-emitting on every frame. )
 has Num $.sprixel-refresh-idle-interval;
 
-#|( Path to a file that receives everything that would normally hit
-    stderr while the app is running — Raku warnings
+#|( Path to a file that receives Raku stderr while the app is running — Raku warnings
     (C<Use of uninitialized value …>), runtime failures logged via
-    C<note>, C-level libraries writing to stderr, notcurses internal
-    diagnostics, etc.
+    C<note>, and, on POSIX, C-level fd 2 writes. Windows also redirects
+    native writers that obtain C<STD_ERROR_HANDLE> with C<GetStdHandle>;
+    already-initialized private CRT C<stderr> streams cannot be changed
+    safely in process.
 
     Without this, warnings splat into the TUI compositor's cell grid
     and produce visible garbage that stays on screen until the next
     full repaint — a TUI can't share stderr with its own drawing
     surface.
 
-    When set, C<Selkie::App> redirects file descriptor 2 to this file
-    (append mode) on construction; the saved copy of the original
-    stderr is restored on C<shutdown>. POSIX uses C<dup2>; Windows uses
-    the UCRT descriptor API and also synchronizes the Win32 standard
-    error handle for native libraries. Parent directory is auto-created.
+    When set, C<Selkie::App> redirects stderr to this file (append mode)
+    on construction and restores it on C<shutdown>. POSIX uses C<dup2>;
+    Windows rebinds Raku's process error handle and independently installs
+    an append-only Win32 standard-error handle. Parent directory is auto-created.
     A new "=== session …" banner is written at the top of each run so
     long-lived log files stay navigable. If the platform redirect cannot
     be established, logging fails open and application startup continues.
@@ -1318,11 +1318,10 @@ method DESTROY() {
 }
 
 #|( Swap the active error-log file at runtime. Tears down the current
-    redirection (restoring fd 2 to the original stderr), updates the
+    redirection (restoring the original stderr), updates the
     path, and reinstalls the redirect pointing at the new file. Passing
     C<Str> (the type object) or an empty string disables redirection
-    — fd 2 goes back to wherever it pointed before
-    the first C<install-error-log>.
+    and restores the stderr views saved by C<install-error-log>.
 
     Useful for apps whose log location only becomes known after some
     runtime event. App::Cantina is the canonical consumer: the path is

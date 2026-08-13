@@ -17,12 +17,13 @@ use NativeCall;
 use Selkie::App::Internal::ErrorLogPlatform;
 
 has Int $!saved-stderr-fd;
+has IO::Handle $!saved-process-stderr;
 has Pointer $!saved-windows-stderr-handle;
+has Pointer $!windows-error-log-handle;
 has Bool $!windows-stderr-synchronized = False;
 has IO::Handle $!error-log-handle;
 
 my constant INVALID-HANDLE-VALUE = -1;
-my constant NO-STREAM-HANDLE-VALUE = -2;
 
 my Lock $ERROR-LOG-LOCK .= new;
 
@@ -60,6 +61,51 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
     try $handle.print($banner);
     try $handle.flush;
 
+    if IS-WINDOWS {
+        # MoarVM is built /MT on official Windows Rakudo releases, giving it
+        # a private CRT descriptor table.  Passing native-descriptor to
+        # ucrtbase._dup2 corrupts a different table and can close the kernel
+        # handle cached behind MoarVM's fd 2.  Redirect the Raku object and
+        # the Win32 standard-handle table independently instead.
+        my $saved-windows-handle = try windows-get-std-handle(
+            WINDOWS-STD-ERROR-HANDLE,
+        );
+        my $log-windows-handle = try windows-create-file(
+            $clean-path.IO.absolute.Str,
+            WINDOWS-FILE-APPEND-DATA +| WINDOWS-SYNCHRONIZE,
+            WINDOWS-FILE-SHARE-ALL,
+            Pointer,
+            WINDOWS-OPEN-ALWAYS,
+            WINDOWS-FILE-ATTRIBUTE-NORMAL,
+            Pointer,
+        );
+        my $synchronized = $saved-windows-handle.defined
+            && $saved-windows-handle.Int != INVALID-HANDLE-VALUE
+            && $log-windows-handle.defined
+            && $log-windows-handle.Int != INVALID-HANDLE-VALUE
+            && $log-windows-handle.Int != 0
+            && (try windows-set-std-handle(
+                WINDOWS-STD-ERROR-HANDLE,
+                $log-windows-handle,
+            ));
+
+        unless $synchronized {
+            try windows-close-handle($log-windows-handle)
+                if $log-windows-handle.defined
+                    && $log-windows-handle.Int != INVALID-HANDLE-VALUE
+                    && $log-windows-handle.Int != 0;
+            self!close-error-log-handle;
+            return;
+        }
+
+        $!saved-process-stderr = PROCESS::<$ERR>;
+        $!saved-windows-stderr-handle = $saved-windows-handle;
+        $!windows-error-log-handle = $log-windows-handle;
+        $!windows-stderr-synchronized = True;
+        PROCESS::<$ERR> := $handle;
+        return;
+    }
+
     my $log-fd = $handle.native-descriptor;
     unless $log-fd.defined && $log-fd >= 0 {
         self!close-error-log-handle;
@@ -83,34 +129,7 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
         return;
     }
 
-    my $saved-windows-handle;
-    if IS-WINDOWS {
-        $saved-windows-handle = try windows-get-std-handle(
-            WINDOWS-STD-ERROR-HANDLE,
-        );
-        my $log-windows-handle = try windows-get-osfhandle(2);
-        my $synchronized = $saved-windows-handle.defined
-            && $log-windows-handle.defined
-            && $log-windows-handle.Int != INVALID-HANDLE-VALUE
-            && $log-windows-handle.Int != NO-STREAM-HANDLE-VALUE
-            && (try windows-set-std-handle(
-                WINDOWS-STD-ERROR-HANDLE,
-                $log-windows-handle,
-            ));
-
-        unless $synchronized {
-            try fd-dup2($saved, 2);
-            try fd-close($saved);
-            self!close-error-log-handle;
-            return;
-        }
-    }
-
     $!saved-stderr-fd = $saved;
-    if IS-WINDOWS {
-        $!saved-windows-stderr-handle = $saved-windows-handle;
-        $!windows-stderr-synchronized = True;
-    }
 }
 
 method !install-error-log(Str:D $path --> Nil) {
@@ -120,20 +139,32 @@ method !install-error-log(Str:D $path --> Nil) {
 }
 
 method !uninstall-error-log-unlocked(--> Nil) {
-    if $!saved-stderr-fd.defined && $!saved-stderr-fd >= 0 {
-        try fd-dup2($!saved-stderr-fd, 2);
-        if IS-WINDOWS && $!windows-stderr-synchronized
-            && $!saved-windows-stderr-handle.defined {
-            try windows-set-std-handle(
+    if IS-WINDOWS && $!windows-stderr-synchronized {
+        PROCESS::<$ERR> := $!saved-process-stderr
+            if $!saved-process-stderr.defined;
+        my $restored = $!saved-windows-stderr-handle.defined
+            && (try windows-set-std-handle(
                 WINDOWS-STD-ERROR-HANDLE,
                 $!saved-windows-stderr-handle,
-            );
-        }
+            ));
+        # If SetStdHandle unexpectedly fails, retain the log HANDLE rather
+        # than leaving the process table pointing at a closed HANDLE.
+        try windows-close-handle($!windows-error-log-handle)
+            if $restored && $!windows-error-log-handle.defined;
+
+        $!saved-process-stderr = IO::Handle;
+        $!saved-windows-stderr-handle = Pointer;
+        $!windows-error-log-handle = Pointer;
+        $!windows-stderr-synchronized = False;
+        self!close-error-log-handle;
+        return;
+    }
+
+    if $!saved-stderr-fd.defined && $!saved-stderr-fd >= 0 {
+        try fd-dup2($!saved-stderr-fd, 2);
         try fd-close($!saved-stderr-fd);
         $!saved-stderr-fd = Int;
     }
-    $!saved-windows-stderr-handle = Pointer;
-    $!windows-stderr-synchronized = False;
     self!close-error-log-handle;
 }
 
