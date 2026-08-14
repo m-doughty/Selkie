@@ -2,6 +2,17 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.14.4  2026-08-14T21:46:19+01:00
+
+    - Release Selkie 0.14.4 with a Notcurses::Native 0.5.2 dependency floor
+      and a metadata regression test that locks both versions. The previously
+      drafted 0.5.1 floor named an unreleased intermediate; 0.5.2 is the first
+      published release with the completed Windows loader contract for both
+      sibling-closed prebuilts and MSYS2-dependent source builds, plus visual
+      and blit bindings corrected to their exporting core library. This keeps
+      Windows Selkie applications from resolving an older, incomplete native
+      dependency combination.
+
 0.14.3  2026-08-14T13:43:25+01:00
 
     - [2026-08-14] Centralized controlling-terminal operations and lifecycle

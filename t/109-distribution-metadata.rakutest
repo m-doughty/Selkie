@@ -1,0 +1,15 @@
+use Test;
+
+plan 2;
+
+my $root = $?FILE.IO.parent.parent;
+my %meta = Rakudo::Internals::JSON.from-json(
+	$root.add("META6.json").slurp,
+);
+
+is %meta<version>, "0.14.4",
+	"distribution version is the pending Selkie release";
+
+is-deeply %meta<depends>.grep(*.starts-with("Notcurses::Native")).List,
+	("Notcurses::Native:ver<0.5.2+>:auth<zef:apogee>",).List,
+	"Notcurses::Native has exactly the required Windows-loader dependency floor";
