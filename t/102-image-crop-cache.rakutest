@@ -8,6 +8,7 @@ use Notcurses::Native::Plane;
 use Notcurses::Native::Visual;
 
 use Selkie::Sizing;
+use Selkie::Test::SnapshotPlatform;
 use Selkie::Trace;
 use Selkie::Widget::Image;   # exports crop-cache-key, plane-address
 
@@ -118,8 +119,7 @@ unless $*ERR.t || %*ENV<NOTCURSES_FORCE>.so {
     exit 0;
 }
 
-sub fopen(Str, Str --> Pointer) is native { * }
-my $devnull = fopen($*KERNEL.name.lc ~~ /win/ ?? 'NUL' !! '/dev/null', 'w');
+my Pointer $devnull = snapshot-fopen(NULL-PATH, 'w');
 my $ncopts = NotcursesOptions.new(
     :loglevel(NCLOGLEVEL_SILENT),
     :flags(NCOPTION_SUPPRESS_BANNERS
@@ -132,7 +132,10 @@ unless $nc.defined {
     done-testing;
     exit 0;
 }
-LEAVE { notcurses_stop($nc) if $nc.defined }
+LEAVE {
+    notcurses_stop($nc) if $nc.defined;
+    snapshot-fclose($devnull) if $devnull.defined;
+}
 
 my $std = notcurses_stdplane($nc);
 

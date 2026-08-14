@@ -19,6 +19,7 @@ use Notcurses::Native::Types;
 use Notcurses::Native::Input;
 
 use Selkie::App::Internal::IdleBudget;
+use Selkie::App::Internal::TerminalPlatform;
 use Selkie::Container;
 use Selkie::Event;
 use Selkie::Trace;
@@ -49,7 +50,11 @@ method !terminal-size(--> List) {
 }
 
 method !install-resize-tap(--> Nil) {
-    $!resize-tap = signal(SIGWINCH).tap: { cas($!resize-pending, 0, 1) };
+    my $resize-signal = terminal-resize-signals().head;
+    return without $resize-signal;
+    $!resize-tap = try signal($resize-signal).tap: {
+        cas($!resize-pending, 0, 1)
+    };
 }
 
 method !close-resize-tap(--> Nil) {

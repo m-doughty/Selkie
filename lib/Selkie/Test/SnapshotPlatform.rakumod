@@ -14,6 +14,8 @@ unit module Selkie::Test::SnapshotPlatform;
 
 use NativeCall;
 
+use Selkie::App::Internal::PosixFD;
+
 # Official Windows MoarVM builds use a private /MT CRT. Snapshot may pass a
 # ucrtbase FILE* to the dynamically-linked notcurses library, but it must not
 # use that CRT's descriptor operations on MoarVM's fd 1 or 2. The descriptor
@@ -47,10 +49,12 @@ our sub snapshot-fclose(Pointer --> int32) is export
 # IS-WINDOWS before reaching these process-library bindings.
 our sub snapshot-fileno(Pointer --> int32) is export
 	is native(Str) is symbol("fileno") { * }
-our sub snapshot-dup(int32 --> int32) is export
-	is native(Str) is symbol("dup") { * }
-our sub snapshot-dup2(int32, int32 --> int32) is export
-	is native(Str) is symbol("dup2") { * }
+our sub snapshot-dup(int32 $fd --> int32) is export {
+	posix-fd-dup($fd)
+}
+our sub snapshot-dup2(int32 $source, int32 $target --> int32) is export {
+	posix-fd-dup2($source, $target)
+}
 
 # POSIX-only. NativeCall resolves lazily, and Snapshot gates every call on
 # IS-WINDOWS before reaching this binding.

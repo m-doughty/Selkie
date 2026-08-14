@@ -5,8 +5,8 @@ use NativeCall;
 
 use Selkie::App;
 use Selkie::App::Internal::Terminal;
-
-plan 31;
+use Selkie::App::Internal::TerminalPlatform;
+use Selkie::App::Internal::TerminalPlatform :test;
 
 # build-terminal-cleanup-sequence is the escape-sequence backstop
 # emitted at the end of Selkie::App.shutdown to defend against
@@ -112,11 +112,17 @@ like $shutdown-body, /'try-log(' <-[)]>* 'restore-tty-post-stop' <-[)]>* 'restor
 
 my $terminal-src = $?FILE.IO.parent.parent
     .add('lib/Selkie/App/Internal/Terminal.rakumod').slurp;
+my $platform-src = $?FILE.IO.parent.parent
+    .add('lib/Selkie/App/Internal/TerminalPlatform.rakumod').slurp;
 
-like   $terminal-src, /'tcgetattr'/, 'capture uses in-process tcgetattr';
-like   $terminal-src, /'tcsetattr'/, 'restore uses in-process tcsetattr';
-unlike $terminal-src, /'qx{' | 'try shell'/,
-    'Terminal role never spawns a child process';
+like   $platform-src, /'tcgetattr'/, 'adapter captures with in-process tcgetattr';
+like   $platform-src, /'tcsetattr'/, 'adapter restores with in-process tcsetattr';
+unlike $terminal-src, /'is native' | '\/dev\/tty' | 'try shell'/,
+    'Terminal role delegates every platform-specific operation';
+like $terminal-src, /'capture-controlling-terminal-state'/,
+    'Terminal role delegates capture to the shared adapter';
+like $terminal-src, /'restore-controlling-terminal-state'/,
+    'Terminal role delegates restore to the shared adapter';
 
 # Behavioral roundtrip via a probe class composing the role. Written to
 # hold with or without a usable /dev/tty (headless CI has none): capture
@@ -138,3 +144,82 @@ lives-ok { $probe.adopt($state); $probe.restore },
     'restore after capture lives (idempotent re-apply on a real tty)';
 lives-ok { $probe.adopt(CArray[uint8]); $probe.restore },
     'restore with no saved state is a safe no-op';
+
+subtest 'terminal platform selection is fail-closed on Windows' => {
+    my %windows := terminal-platform-spec(True);
+    my %posix := terminal-platform-spec(False);
+
+    nok %windows<controlling-terminal>, 'Windows has no POSIX controlling-terminal API';
+    is-deeply %windows<resize-signals>, ().List, 'Windows installs no SIGWINCH tap';
+    is-deeply %windows<crash-signals>, ().List, 'Windows installs no POSIX fatal-signal taps';
+    ok %posix<controlling-terminal>, 'POSIX enables controlling-terminal operations';
+    is-deeply %posix<resize-signals>, <SIGWINCH>.List, 'POSIX selects SIGWINCH';
+    is-deeply %posix<crash-signals>, <SIGABRT SIGTERM SIGHUP SIGQUIT>.List,
+        'POSIX selects the recoverable fatal-signal set';
+
+    if $*DISTRO.is-win {
+        is terminal-resize-signals().elems, 0, 'host selector returns no Windows resize signal';
+        is terminal-crash-signals().elems, 0, 'host selector returns no Windows crash signals';
+    } else {
+        isa-ok terminal-resize-signals().head, Signal,
+            'host resize selector returns a Signal enum, not its integer value';
+        ok terminal-crash-signals().all ~~ Signal,
+            'host crash selector returns Signal enum values';
+        lives-ok {
+            my $tap = signal(terminal-resize-signals().head).tap: -> $ { };
+            $tap.close;
+        }, 'selected resize Signal can install and close a real tap';
+    }
+
+    if $*DISTRO.is-win {
+        my $captured;
+        lives-ok { $captured = capture-controlling-terminal-state },
+            'Windows capture is a safe no-op without resolving POSIX symbols';
+        ok $captured === CArray[uint8], 'Windows capture returns the undefined state sentinel';
+        lives-ok { restore-controlling-terminal-state(CArray[uint8].allocate(256)) },
+            'Windows restore ignores even a defined state without resolving POSIX symbols';
+        lives-ok { write-controlling-terminal('not emitted') },
+            'Windows terminal write is a safe no-op';
+        lives-ok { disable-controlling-terminal-flow-control },
+            'Windows flow-control setup is a safe no-op';
+    } else {
+        skip 'Windows-only lazy NativeCall guard', 5;
+    }
+
+    done-testing;
+}
+
+subtest 'debug defaults use the platform temporary directory' => {
+    my $image-src = $?FILE.IO.parent.parent
+        .add('lib/Selkie/Widget/Image.rakumod').slurp;
+    like $src, /'$*TMPDIR.add("selkie-terminal-debug.'/,
+        'terminal diagnostic defaults below the platform temp directory';
+    like $image-src, /'$*TMPDIR.add("selkie-image-debug.'/,
+        'image diagnostic defaults below the platform temp directory';
+    unlike $src, /'"\/tmp\/selkie-terminal-debug.'/,
+        'App contains no POSIX-only terminal debug default';
+    unlike $image-src, /'"\/tmp\/selkie-image-debug.'/,
+        'Image contains no POSIX-only image debug default';
+    done-testing;
+}
+
+subtest 'raw POSIX descriptor ABI has one owner' => {
+    my $posix-fd-src = $?FILE.IO.parent.parent
+        .add('lib/Selkie/App/Internal/PosixFD.rakumod').slurp;
+    my @adapter-paths = <
+        lib/Selkie/App/Internal/ErrorLogPlatform.rakumod
+        lib/Selkie/App/Internal/TerminalPlatform.rakumod
+        lib/Selkie/Test/SnapshotPlatform.rakumod
+    >;
+    my $adapter-source = @adapter-paths.map({ $_.IO.slurp }).join("\n");
+
+    like $posix-fd-src, /"symbol('dup')"/, 'shared ABI module owns dup';
+    like $posix-fd-src, /"symbol('dup2')"/, 'shared ABI module owns dup2';
+    like $posix-fd-src, /"symbol('close')"/, 'shared ABI module owns close';
+    unlike $adapter-source,
+        /"is symbol('dup')" | "is symbol('dup2')" | "is symbol('close')"/,
+        'semantic adapters contain no duplicate raw POSIX descriptor declarations';
+    done-testing;
+}
+
+done-testing;

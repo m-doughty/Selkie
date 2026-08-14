@@ -193,7 +193,7 @@ unit class Selkie::Widget::Image does Selkie::Widget;
 # own buffering that doesn't always follow the dup2 cleanly. Going direct
 # to a known file path side-steps the question.
 #
-# SELKIE_IMAGE_DEBUG=1            → /tmp/selkie-image-debug.{pid}.log
+# SELKIE_IMAGE_DEBUG=1            → $*TMPDIR/selkie-image-debug.{pid}.log
 # SELKIE_IMAGE_DEBUG=/path/to/log → that path
 # unset / empty / "0"             → no logging.
 my Str  $LOG-PATH;
@@ -1183,7 +1183,7 @@ method !debug-log(Str:D $stage, *%kv --> Nil) {
         my $env = %*ENV<SELKIE_IMAGE_DEBUG>;
         if $env.defined && $env.chars > 0 && $env ne '0' {
             $LOG-PATH = ($env eq '1' || $env.lc eq 'true')
-                ?? "/tmp/selkie-image-debug.{$*PID}.log"
+                ?? $*TMPDIR.add("selkie-image-debug.{$*PID}.log").Str
                 !! $env;
             my $parent = $LOG-PATH.IO.parent;
             try $parent.mkdir unless $parent.e;

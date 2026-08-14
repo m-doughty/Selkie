@@ -14,6 +14,8 @@ unit module Selkie::App::Internal::ErrorLogPlatform;
 
 use NativeCall;
 
+use Selkie::App::Internal::PosixFD;
+
 # Official Windows MoarVM builds use /MT, so their integer file descriptors
 # belong to a private, statically linked CRT.  No NativeCall DLL owns that
 # descriptor table.  Windows therefore redirects Raku's PROCESS::<$ERR>
@@ -42,14 +44,15 @@ our constant WINDOWS-SYNCHRONIZE is export = 0x0010_0000;
 our constant WINDOWS-FILE-SHARE-ALL is export = 0x0000_0007;
 our constant WINDOWS-OPEN-ALWAYS is export = 4;
 our constant WINDOWS-FILE-ATTRIBUTE-NORMAL is export = 0x0000_0080;
-my constant POSIX-FD-API = error-log-api-spec(False);
-
-our sub fd-dup(int32 --> int32) is export
-	is native(POSIX-FD-API<library>) is symbol(POSIX-FD-API<dup>) { * }
-our sub fd-dup2(int32, int32 --> int32) is export
-	is native(POSIX-FD-API<library>) is symbol(POSIX-FD-API<dup2>) { * }
-our sub fd-close(int32 --> int32) is export
-	is native(POSIX-FD-API<library>) is symbol(POSIX-FD-API<close>) { * }
+our sub fd-dup(int32 $fd --> int32) is export {
+	posix-fd-dup($fd)
+}
+our sub fd-dup2(int32 $source, int32 $target --> int32) is export {
+	posix-fd-dup2($source, $target)
+}
+our sub fd-close(int32 $fd --> int32) is export {
+	posix-fd-close($fd)
+}
 
 # GetStdHandle and SetStdHandle take a DWORD, not a signed integer.  The
 # standard-handle constants are C casts such as ((DWORD)-12), whose value at

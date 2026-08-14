@@ -149,3 +149,6 @@ jobs:
         run: |
           raku -Ilib t/108-snapshot-platform.rakutest
           raku -Ilib t/fixtures/snapshot-import.raku
+
+      - name: Verify Windows terminal platform guards
+        run: raku -Ilib t/70-terminal-cleanup.rakutest

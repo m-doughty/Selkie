@@ -16,5 +16,5 @@ Captures the terminal's `termios` state before notcurses enters raw-style mode a
 
 An in-process `tcsetattr` has neither failure mode: it needs no child process, no working directory, and reports failure via a return code.
 
-The termios snapshot is treated as an opaque byte blob: `tcgetattr` fills it, `tcsetattr` replays it, and Selkie never interprets the fields. The buffer is comfortably larger than `struct termios` on every supported POSIX platform (glibc/musl Linux x86_64 + aarch64, macOS arm64), so one declaration serves all of them. On Windows there is no `/dev/tty`; every method gates on its existence and returns early, so the POSIX symbols are never resolved there.
+The termios snapshot is treated as an opaque byte blob. Platform selection, the POSIX ABI, controlling-terminal writes, and flow-control behavior live in `Selkie::App::Internal::TerminalPlatform`, shared with snapshot tests. On Windows those operations are explicit no-ops, before any POSIX path or symbol can be reached.
 

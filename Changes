@@ -2,6 +2,28 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.14.3  2026-08-14T13:43:25+01:00
+
+    - [2026-08-14] Centralized controlling-terminal operations and lifecycle
+      signal selection in Selkie::App::Internal::TerminalPlatform. Windows
+      now returns before every POSIX /dev/tty path, termios NativeCall, stty
+      invocation, and SIGWINCH/fatal-signal tap. This fixes Windows startup
+      resolving the nonexistent process-library symbol `close`: the old
+      method-scoped LEAVE phaser ran even when capture returned before opening
+      a tty. Selkie::App and Selkie::Test::Snapshot now share the same opaque
+      in-process tcgetattr/tcsetattr capture and restore, and title/cleanup
+      writes plus IXON/IXOFF setup go through the same adapter. Windows CI now
+      runs the terminal cleanup/platform regression directly.
+      Native image integration tests now reuse SnapshotPlatform's selected
+      null-device FILE* rather than redeclaring bare fopen, and the extended
+      snapshot test removes scratch trees with Raku IO instead of `rm -rf`.
+      ErrorLogPlatform, SnapshotPlatform, and TerminalPlatform keep their
+      distinct platform semantics while sharing one POSIX-only process-library
+      declaration for dup/dup2/close; Windows never passes MoarVM descriptors
+      across its private CRT boundary.
+    - [2026-08-14] Terminal and image debug logs use Raku's platform-native
+      `$*TMPDIR` instead of the POSIX-only `/tmp` path.
+
 0.14.2  2026-08-13T21:32:04+01:00
     - [2026-08-13] Snapshot helpers now import safely on official Windows
       Rakudo builds. Snapshot selects `NUL` and obtains only the FILE* passed

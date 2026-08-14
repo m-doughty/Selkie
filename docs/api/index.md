@@ -109,6 +109,8 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::Alpha](Selkie--Alpha.md)
 - [Selkie::App::Internal::Animation](Selkie--App--Internal--Animation.md)
 - [Selkie::App::Internal::ErrorLogPlatform](Selkie--App--Internal--ErrorLogPlatform.md)
+- [Selkie::App::Internal::PosixFD](Selkie--App--Internal--PosixFD.md)
+- [Selkie::App::Internal::TerminalPlatform](Selkie--App--Internal--TerminalPlatform.md)
 - [Selkie::App::Internal::TerminalReport](Selkie--App--Internal--TerminalReport.md)
 - [Selkie::BorderStyle](Selkie--BorderStyle.md)
 - [Selkie::Gradient](Selkie--Gradient.md)

@@ -8,6 +8,7 @@ use Notcurses::Native::Plane;
 use Notcurses::Native::Channel;
 use Notcurses::Native::Visual;
 
+use Selkie::Test::SnapshotPlatform;
 use Selkie::Widget::Image;  # exports compute-clip-only-blit
 
 =begin pod
@@ -53,8 +54,7 @@ unless $*ERR.t || %*ENV<NOTCURSES_FORCE>.so {
     exit 0;
 }
 
-sub fopen(Str, Str --> Pointer) is native { * }
-my $devnull = fopen($*KERNEL.name.lc ~~ /win/ ?? 'NUL' !! '/dev/null', 'w');
+my Pointer $devnull = snapshot-fopen(NULL-PATH, 'w');
 my $opts = NotcursesOptions.new(
     :loglevel(NCLOGLEVEL_SILENT),
     :flags(NCOPTION_SUPPRESS_BANNERS
@@ -66,7 +66,10 @@ unless $nc.defined {
     skip 'notcurses_init failed (no usable terminal)', 6;
     exit 0;
 }
-LEAVE { notcurses_stop($nc) if $nc.defined }
+LEAVE {
+    notcurses_stop($nc) if $nc.defined;
+    snapshot-fclose($devnull) if $devnull.defined;
+}
 
 # 8×8 RGBA gradient. The same pixel encoding the Notcurses-Native
 # cropped-blit tests use — confirmed in xt/17 that ncvisual_from_rgba

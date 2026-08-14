@@ -25,9 +25,11 @@
     "Selkie::App::Internal::HitTest": "lib/Selkie/App/Internal/HitTest.rakumod",
     "Selkie::App::Internal::IdleBudget": "lib/Selkie/App/Internal/IdleBudget.rakumod",
     "Selkie::App::Internal::OverlayTree": "lib/Selkie/App/Internal/OverlayTree.rakumod",
+    "Selkie::App::Internal::PosixFD": "lib/Selkie/App/Internal/PosixFD.rakumod",
     "Selkie::App::Internal::RenderLoop": "lib/Selkie/App/Internal/RenderLoop.rakumod",
     "Selkie::App::Internal::ScreenModalLifecycle": "lib/Selkie/App/Internal/ScreenModalLifecycle.rakumod",
     "Selkie::App::Internal::Terminal": "lib/Selkie/App/Internal/Terminal.rakumod",
+    "Selkie::App::Internal::TerminalPlatform": "lib/Selkie/App/Internal/TerminalPlatform.rakumod",
     "Selkie::App::Internal::TerminalReport": "lib/Selkie/App/Internal/TerminalReport.rakumod",
     "Selkie::App::Internal::TerminalSequences": "lib/Selkie/App/Internal/TerminalSequences.rakumod",
     "Selkie::BorderStyle": "lib/Selkie/BorderStyle.rakumod",
@@ -113,5 +115,5 @@
   ],
   "test-depends": [
   ],
-  "version": "0.14.2"
+  "version": "0.14.3"
 }

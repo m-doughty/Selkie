@@ -7,12 +7,10 @@ use lib 'lib';
 # of `try` is sunk at STATEMENT level — outside the try. So the exception
 # escapes, from a line whose entire purpose was to be ignorable.
 #
-# Selkie shells out in exactly two places, both of them best-effort
-# termios restores guarded by `'/dev/tty'.IO.e`, and both of them ran
-# inside `Selkie::App`'s TWEAK (i.e. during notcurses_init) or the
-# snapshot harness's teardown. On a host where /dev/tty exists but is not
-# usable — a container, a CI runner, a sandboxed process — the failing
-# `stty` took the whole app's construction down with it.
+# Selkie shells out in one place: the centralized terminal platform
+# adapter's best-effort flow-control setup. The adapter gates Windows and
+# /dev/tty before invoking the fixed stty command. App and Snapshot never
+# issue platform-specific shell commands themselves.
 #
 # This file pins both halves: the language behaviour that makes the naive
 # form wrong, and the absence of that form from the source.
@@ -44,10 +42,9 @@ subtest 'the trap itself' => {
 	ok $survived, 'assigning the Proc instead of sinking it does';
 }
 
-# The two call sites, by inspection. There is no way to reach either at
-# runtime without a live notcurses (one is inside App's TWEAK, the other
-# inside the snapshot harness's teardown), so the guard is that the
-# unsafe spelling is not in the source.
+# The call site, by inspection. There is no way to require a live controlling
+# terminal portably in this test, so the guard pins the safe spelling and the
+# consumer/adapter boundary in source.
 my sub source(Str:D $path --> Str:D) { $path.IO.slurp }
 
 my sub unsafe-lines(Str:D $path --> List) {
@@ -57,21 +54,22 @@ my sub unsafe-lines(Str:D $path --> List) {
 	}).List;
 }
 
-subtest 'Selkie::App does not sink a best-effort shell-out' => {
+subtest 'the terminal adapter does not sink its best-effort shell-out' => {
 	plan 2;
-	my $path = 'lib/Selkie/App.rakumod';
+	my $path = 'lib/Selkie/App/Internal/TerminalPlatform.rakumod';
 	is unsafe-lines($path).elems, 0,
-		'no bare `try shell` — it would take notcurses_init down with it';
+		'no bare `try shell` — it would escape the adapter';
 	ok source($path).contains('my $ = try shell'),
-		'the stty call is assigned rather than sunk';
+		'the centralized stty call is assigned rather than sunk';
 }
 
-subtest 'the snapshot harness does not either' => {
+subtest 'App and Snapshot contain no platform shell-outs' => {
 	plan 2;
-	my $path = 'lib/Selkie/Test/Snapshot.rakumod';
-	is unsafe-lines($path).elems, 0, 'no bare `try shell`';
-	ok source($path).contains('my $ = try shell'),
-		'the termios restore is assigned rather than sunk';
+	my @paths = <lib/Selkie/App.rakumod lib/Selkie/Test/Snapshot.rakumod>;
+	is @paths.map({ unsafe-lines($_).elems }).sum, 0, 'neither consumer has an unsafe shell-out';
+	my $consumer-source = @paths.map({ source($_) }).join("\n");
+	nok $consumer-source.contains('try shell') || $consumer-source.contains('qx{'),
+		'platform shell behavior exists only in the adapter';
 }
 
 subtest 'and nowhere else in the library' => {

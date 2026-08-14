@@ -344,6 +344,7 @@ use Selkie::App::Internal::OverlayTree;
 use Selkie::App::Internal::RenderLoop;
 use Selkie::App::Internal::ScreenModalLifecycle;
 use Selkie::App::Internal::Terminal;
+use Selkie::App::Internal::TerminalPlatform;
 use Selkie::App::Internal::TerminalSequences;
 
 unit class Selkie::App
@@ -590,17 +591,16 @@ submethod TWEAK() {
     # some terminals at init.
     self!install-error-log($!error-log) if $!error-log.defined && $!error-log.chars > 0;
 
-    # NCOPTION_NO_WINCH_SIGHANDLER: we install our own SIGWINCH handler
-    # via Raku's C<signal()> Supply (below). Letting notcurses install
-    # one too creates a sigaction race — whoever installs second wins,
-    # and on macOS notcurses's handler can absorb SIGWINCH without
-    # waking our event loop, leaving stale dims until the user types.
-    # Owning the signal here means we always wake; we forward the dim
-    # re-query into notcurses via C<notcurses_refresh> in
-    # C<!check-terminal-resize>.
-    my $opts = NotcursesOptions.new(
-        flags => NCOPTION_SUPPRESS_BANNERS +| NCOPTION_NO_WINCH_SIGHANDLER,
-    );
+    # On POSIX, NCOPTION_NO_WINCH_SIGHANDLER lets Selkie own SIGWINCH via
+    # Raku's C<signal()> Supply. Letting notcurses install one too creates a
+    # sigaction race — whoever installs second wins, and on macOS notcurses's
+    # handler can absorb SIGWINCH without waking our event loop. Windows has
+    # no SIGWINCH path here; notcurses reports resize as NCKEY_RESIZE input,
+    # which dispatch calls through to C<!check-terminal-resize> directly.
+    my $nc-flags = NCOPTION_SUPPRESS_BANNERS;
+    $nc-flags +|= NCOPTION_NO_WINCH_SIGHANDLER
+        if terminal-resize-signals().elems;
+    my $opts = NotcursesOptions.new(flags => $nc-flags);
 
     # Capture the real terminal's termios state before notcurses enters
     # cbreak/raw-style mode. notcurses_stop should restore this itself,
@@ -623,20 +623,7 @@ submethod TWEAK() {
     # (captured before notcurses touched it), so IXON comes back on
     # automatically when the app exits. No separate restore needed
     # on our side.
-    if '/dev/tty'.IO.e {
-        # Shell redirect from /dev/tty so stty operates on the real
-        # terminal regardless of where our own stdin points (might
-        # be a pipe under prove6 / mi6 / tests). 2>/dev/null
-        # swallows any error output.
-        #
-        # ASSIGNED, not sunk. `try shell '...'` does NOT protect against
-        # a failing command: Proc throws from its `sink` method, and the
-        # statement-level sink of `try`'s result happens OUTSIDE the try.
-        # A container with no /dev/tty (or one where stty refuses) would
-        # otherwise take notcurses_init's whole TWEAK down with it, from
-        # a line whose entire purpose is to be best-effort.
-        my $ = try shell 'stty -ixon -ixoff < /dev/tty 2>/dev/null';
-    }
+    disable-controlling-terminal-flow-control;
 
     notcurses_mice_enable($!nc, NCMICE_BUTTON_EVENT +| NCMICE_DRAG_EVENT);
 
@@ -686,7 +673,9 @@ submethod TWEAK() {
     # is picked up almost immediately instead of waiting for input.
     self!install-resize-tap;
 
-    # Crash-restore taps for the recoverable fatal signals. The Raku
+    # Crash-restore taps for the recoverable POSIX fatal signals. Windows
+    # selects none: its console lifecycle is not a POSIX signal boundary.
+    # The Raku
     # Supply dispatches on a scheduler thread, so the tap body runs
     # asynchronously — fine for these signals because the kernel
     # doesn't kill the process until the default action runs (and we
@@ -703,11 +692,12 @@ submethod TWEAK() {
     # requires a NativeCall sigaction handler in the offending thread;
     # leave that for a follow-up if it becomes necessary.
     my $self-for-trap = self;
-    for SIGABRT, SIGTERM, SIGHUP, SIGQUIT -> $sig {
-        @!crash-restore-taps.push: signal($sig).tap: {
+    for terminal-crash-signals() -> $sig {
+        my $tap = try signal($sig).tap: {
             $self-for-trap.shutdown;
             exit 128 + $sig.Int;
         };
+        @!crash-restore-taps.push($tap) if $tap.defined;
     }
 
     # Safety net for unhandled exceptions between .new and .run. shutdown
@@ -817,13 +807,8 @@ method switch-screen(Str:D $name) {
     emission so a hostile title string can't terminate the sequence early
     or inject further escapes. )
 method set-title(Str:D $title) {
-    return unless '/dev/tty'.IO.e;
     my $osc = Selkie::App.build-title-osc($title, :tmux(?%*ENV<TMUX>));
-    my $tty = try open('/dev/tty', :w);
-    if $tty {
-        LEAVE { .close with $tty }
-        try $tty.print($osc);
-    }
+    write-controlling-terminal($osc);
 }
 
 #|( Build the OSC sequence for a title. Factored out as a class method
@@ -864,7 +849,7 @@ method build-terminal-cleanup-sequence(--> Str) {
 #|( One-shot startup diagnostic for terminal-pixel issues. Writes a
     summary of the chosen pixel implementation, cell + cell-pixel
     dimensions, and the env vars notcurses uses for terminal
-    identification to C</tmp/selkie-terminal-debug.{pid}.log>.
+    identification to C<$*TMPDIR/selkie-terminal-debug.{pid}.log>.
     Gated on C<SELKIE_TERMINAL_DEBUG=1> so it never fires in
     production. Used to diagnose Image-rendering bugs that differ
     across terminals (e.g. AvatarList renders empty in iTerm2 but
@@ -905,7 +890,7 @@ method !log-terminal-startup-state(--> Nil) {
         Bitmap max emit:   y={$bmy} x={$bmx}
         ==============================================
         END
-    my $path = "/tmp/selkie-terminal-debug.{$*PID}.log";
+    my $path = $*TMPDIR.add("selkie-terminal-debug.{$*PID}.log");
     try spurt $path, $log, :append;
 }
 

@@ -10,9 +10,20 @@ use Selkie::Layout::VBox;
 use Selkie::Sizing;
 use Selkie::Style;
 
+sub remove-tree(IO::Path:D $path --> Nil) {
+    return unless $path.e;
+    if $path.d {
+        remove-tree($_) for $path.dir;
+        $path.rmdir;
+    }
+    else {
+        $path.unlink;
+    }
+}
+
 # Use a temp directory so the tests don't leave files on disk.
 my $tmp-dir = $*TMPDIR.add("selkie-snap-{$*PID}").Str;
-LEAVE { shell "rm -rf $tmp-dir" if $tmp-dir.IO.d }
+LEAVE { remove-tree($tmp-dir.IO) }
 
 plan 9;
 
@@ -110,7 +121,7 @@ subtest "styled render encodes BOLD/ITALIC/UNDERLINE flags" => {
 subtest "snapshot-ok :capture-styles routes to caller-provided styled dir" => {
     plan 4;     # snapshot-ok's own pass + 3 explicit oks below
     my $styled-dir = $tmp-dir ~ '-styled';
-    LEAVE { shell "rm -rf $styled-dir" if $styled-dir.IO.d }
+    LEAVE { remove-tree($styled-dir.IO) }
 
     my $text = Selkie::Widget::Text.new(
         text   => 'styled',

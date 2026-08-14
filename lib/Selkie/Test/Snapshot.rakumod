@@ -188,6 +188,7 @@ use Notcurses::Native::Context;
 use Notcurses::Native::Channel;
 
 use Selkie::Test::SnapshotPlatform;
+use Selkie::App::Internal::TerminalPlatform;
 use Selkie::Widget;
 
 #| Marker line that identifies a styled snapshot. The fork-per-scenario
@@ -272,7 +273,7 @@ INIT {
 # every render in the same test run. Cleanup on program exit via END.
 
 my $nc-shared;
-my Str $saved-tty-state;
+my CArray[uint8] $saved-tty-state;
 
 sub ensure-nc() {
     return if $nc-shared;
@@ -308,16 +309,10 @@ sub ensure-nc() {
         snapshot-setsid();
     }
 
-    # Snapshot /dev/tty termios state BEFORE notcurses_init so we can
-    # restore it on process exit as a belt-and-suspenders layer in
-    # case notcurses_stop misses something.
-    if '/dev/tty'.IO.e {
-        # Shell redirect from /dev/tty so stty operates on the real
-        # terminal. Raku's run doesn't interpret :in(Str) as a path
-        # redirect — use shell instead. qx{...} captures stdout.
-        my $g = try qx{stty -g < /dev/tty 2>/dev/null} // '';
-        $saved-tty-state = $g.chomp if $g.chars > 0;
-    }
+    # Snapshot the controlling terminal's opaque termios state before
+    # notcurses_init. The shared platform adapter is an explicit no-op on
+    # Windows and when setsid detached this process from its terminal.
+    $saved-tty-state = capture-controlling-terminal-state;
 
     # Give notcurses its own null-device FILE* to write into, so its
     # terminal init/restore sequences never reach stdout and never
@@ -369,14 +364,10 @@ END {
         $nc-shared = Nil;
     }
 
-    # Belt-and-suspenders: restore /dev/tty termios via stty in case
-    # notcurses_stop missed anything or didn't run (init failed
-    # before $nc-shared was assigned). Best-effort — errors swallowed.
-    if $saved-tty-state && '/dev/tty'.IO.e {
-        # Assigned rather than sunk — see Selkie::App's TWEAK for why
-        # `try shell` alone does not catch a failing command.
-        my $ = try shell "stty '$saved-tty-state' < /dev/tty 2>/dev/null";
-    }
+    # Belt-and-suspenders restore in case notcurses_stop missed anything or
+    # init failed before $nc-shared was assigned. The adapter owns all POSIX
+    # path and ABI checks and is a no-op without a captured state.
+    restore-controlling-terminal-state($saved-tty-state);
 }
 
 # Terminal-restore on END is handled by notcurses_stop. That's
@@ -391,7 +382,7 @@ END {
 # terminal couldn't accept Ctrl+C as SIGINT (Kitty kbd transmitted
 # it as an escape sequence) and Enter arrived as ^M (ICRNL off).
 #
-# Plus a stty-based termios restore in the END phaser as a
+# Plus an in-process termios restore in the END phaser as a
 # belt-and-suspenders layer.
 
 # --- Rendering ------------------------------------------------------------

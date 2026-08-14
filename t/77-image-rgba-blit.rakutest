@@ -8,6 +8,8 @@ use Notcurses::Native::Plane;
 use Notcurses::Native::Channel;
 use Notcurses::Native::Visual;
 
+use Selkie::Test::SnapshotPlatform;
+
 =begin pod
 Integration guard for the native wiring behind C<Image.set-rgba>.
 
@@ -32,8 +34,7 @@ unless $*ERR.t || %*ENV<NOTCURSES_FORCE>.so {
     exit 0;
 }
 
-sub fopen(Str, Str --> Pointer) is native { * }
-my $devnull = fopen($*KERNEL.name.lc ~~ /win/ ?? 'NUL' !! '/dev/null', 'w');
+my Pointer $devnull = snapshot-fopen(NULL-PATH, 'w');
 my $opts = NotcursesOptions.new(
     :loglevel(NCLOGLEVEL_SILENT),
     :flags(NCOPTION_SUPPRESS_BANNERS
@@ -45,7 +46,10 @@ unless $nc.defined {
     skip 'notcurses_init failed (no usable terminal)', 1;
     exit 0;
 }
-LEAVE { notcurses_stop($nc) if $nc.defined }
+LEAVE {
+    notcurses_stop($nc) if $nc.defined;
+    snapshot-fclose($devnull) if $devnull.defined;
+}
 
 # A 4-wide × 2-tall RGBA image as a flat Buf[uint8] — the layout
 # Image.set-rgba retains (R,G,B,A per pixel, row-major, tightly packed).
