@@ -1,7 +1,45 @@
+
 Revision history for Selkie
 
-{{$NEXT}}
+0.15.0  2026-08-16T21:40:00+01:00
 
+    - Raise the Notcurses::Native floor to 0.6.0. This is a hard
+      requirement, not a courtesy bump: the render loop and startup drain
+      now compare notcurses_get_nblock's result against
+      NOTCURSES-GET-ERROR, which 0.6.0 introduces, and the Windows input
+      path depends on that release's notcurses fork.
+
+    - Stop treating a failed input read as a keypress. The notcurses_get*
+      family is bound with a uint32 return, so an error arrives as
+      4294967295 rather than -1: the previous `$id == -1` and `$id > 0`
+      tests never matched it, and a failed read was decoded into an event
+      with a garbage id. The startup drain would also re-arm its quiet
+      period on every such error and stall for its full one-second bound.
+
+    - Poll the console viewport for resizes on Windows. notcurses drives
+      the console in pure VT input mode, where mixing Win32 INPUT_RECORDs
+      into the byte stream can wedge the input thread, so ENABLE_WINDOW_INPUT
+      stays off and no resize event is ever delivered. The render loop now
+      compares the console geometry against the current one at a low fixed
+      rate, via the new windows-console-dimensions in
+      Selkie::App::Internal::TerminalPlatform, and only does the expensive
+      resize work when it actually changed.
+
+    - Do not stain the continuation cell of a double-width glyph when
+      greying a disabled plane. A wide EGC occupies a left cell plus a
+      continuation cell; treating the latter as an independent 1x1 region
+      could sever the cluster and erase the following glyph (seen on
+      Windows). The left-cell stain already covers the whole glyph.
+
+    - Bound the startup drain of terminal-query replies with an absolute
+      deadline. notcurses_get takes an absolute deadline rather than a
+      relative duration, and passing the latter could block indefinitely
+      under winpthreads on ConPTY.
+
+    - Add an opt-in input trace under SELKIE_TERMINAL_DEBUG=1, logging
+      each raw event and the widget that claims it. It records no
+      effective text or widget value by design, so it is safe to leave on
+      while a password field has focus.
 0.14.4  2026-08-14T21:46:19+01:00
 
     - Release Selkie 0.14.4 with a Notcurses::Native 0.5.2 dependency floor

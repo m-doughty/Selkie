@@ -133,22 +133,29 @@ jobs:
       - name: Install remaining Raku dependencies
         run: zef install --/test --test-depends --deps-only .
 
-      # Notcurses's own test harness doesn't run on Windows (upstream
-      # limitation — notcurses-tester is Unix-only). Selkie tests that
-      # touch notcurses fail under MSYS2 for related reasons. The
-      # headless regressions below are deliberately safe here and must
-      # execute: NativeCall resolves symbols lazily, so merely installing
-      # the modules cannot catch a wrong Windows CRT name.
+      # Upstream's own notcurses-tester is Unix-only, but that says nothing
+      # about Selkie's Raku suites, which need no TTY: both t/ and xt/ (the
+      # snapshot suites included) run green on Windows. They previously did
+      # not, for reasons since fixed in Notcurses::Native and the notcurses
+      # fork -- the fd-redirect in the test helper bound POSIX dup/dup2/open
+      # that MoarVM does not export, notcurses wrote its teardown escapes to
+      # stdout rather than the caller's FILE*, and the UCRT was left in a
+      # single-byte locale so multi-byte glyphs were split across cells. This
+      # runs the whole thing rather than a hand-picked subset, so a Windows
+      # regression cannot hide in the files nobody chose.
       - name: Verify install
         run: zef install --/test .
 
-      - name: Verify Windows stderr redirection
-        run: raku -Ilib t/107-error-log.rakutest
+      # pwsh, not the job's msys2 default shell: under MSYS2, TMPDIR=/tmp makes
+      # Rakudo report $*TMPDIR as a Windows path that zef then extends with
+      # forward slashes, and its git/tar extractor plugins fail on the
+      # resulting mixed-separator path.
+      - name: Install App::Prove6
+        shell: pwsh
+        run: zef install --/test App::Prove6
 
-      - name: Verify Windows snapshot platform
-        run: |
-          raku -Ilib t/108-snapshot-platform.rakutest
-          raku -Ilib t/fixtures/snapshot-import.raku
+      - name: Run tests
+        run: prove6 -I. t
 
-      - name: Verify Windows terminal platform guards
-        run: raku -Ilib t/70-terminal-cleanup.rakutest
+      - name: Run xt (snapshot + integration)
+        run: prove6 -I. xt

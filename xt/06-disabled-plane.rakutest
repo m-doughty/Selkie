@@ -130,7 +130,7 @@ subtest 'unwritten cells fall through to the greyed base cell' => {
         'fg was already achromatic, so it is unchanged';
 };
 
-subtest 'double-width glyphs survive intact' => {
+subtest 'wide-capable glyphs survive intact' => {
     plan 4;
     # Rewriting glyphs to recolour them would shift a wide glyph by a
     # column (both halves report the same EGC). Staining channels in
@@ -139,8 +139,11 @@ subtest 'double-width glyphs survive intact' => {
         ncplane_set_fg_rgb($plane, 0x0000FF);
         ncplane_set_bg_rgb($plane, 0xFF0000);
         ncplane_putstr_yx($plane, 0, 0, '漢字');
+        my $first = Nccell.new;
+        ncplane_at_yx_cell($plane, 0, 0, $first);
+        my $second-x = $first.width max 1;
         $w.greyscale-plane;
-        [cell-at($plane, 0, 0), cell-at($plane, 0, 2)];
+        [cell-at($plane, 0, 0), cell-at($plane, 0, $second-x)];
     };
     is @log[0].List[0], '漢', 'first wide glyph still at column 0';
     is @log[1].List[0], '字', 'second still at column 2';

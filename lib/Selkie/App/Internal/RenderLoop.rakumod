@@ -82,13 +82,6 @@ method !run-loop(--> Nil) {
     LEAVE self.shutdown;
     self!render-frame;
 
-    # Scale the notcurses_get timespec to match the hot frame budget
-    # so platforms where it DOES block (Linux) still cap at the right
-    # rate. On macOS it returns immediately regardless; the sleep
-    # fallback below is what actually caps the cadence there.
-    my Int $hot-ns = (1_000_000_000 / self.hot-hz).Int;
-    my $timeout = Timespec.new(tv_sec => 0, tv_nsec => $hot-ns);
-
     # --- Idle ladder ---------------------------------------------------
     # Tick-rate selection lives in pick-frame-budget. Two idle clocks
     # feed it:
@@ -130,11 +123,19 @@ method !run-loop(--> Nil) {
         my $poll-span = $trace-on
             ?? Selkie::Trace.start('ui.input.poll', cat => 'ui')
             !! Nil;
-        my $id = notcurses_get(self!notcurses-handle, $timeout, $ni);
+        # The timed API requires an absolute CLOCK_REALTIME deadline.  Selkie
+        # used to pass a relative duration, which winpthreads can interpret as
+        # an indefinite wait under ConPTY.  The paced sleep below already owns
+        # frame-rate limiting, so polling here is both portable and sufficient.
+        my $id = notcurses_get_nblock(self!notcurses-handle, $ni);
         with $poll-span {
             .finish(result => $id);
         }
-        if $id > 0 {
+        # uint32 return: 0 is "nothing queued" and NOTCURSES-GET-ERROR is a
+        # failed read. Both must fall through to the paced sleep below rather
+        # than being decoded as an event with a garbage id.
+        if $id > 0 && $id != NOTCURSES-GET-ERROR {
+            self!trace-raw-input($ni);
             my $input-span = $trace-on
                 ?? Selkie::Trace.start('ui.input.dispatch', cat => 'ui')
                 !! Nil;
@@ -308,8 +309,20 @@ method !check-terminal-resize(--> Bool) {
 }
 
 method !maybe-check-terminal-resize(--> Bool) {
-    return False unless cas($!resize-pending, 1, 0) == 1;
+    my Bool $signalled = cas($!resize-pending, 1, 0) == 1;
+    # Pure VT input mode cannot safely mix Win32 INPUT_RECORDs with the byte
+    # stream consumed by notcurses.  ConPTY therefore supplies no resize key;
+    # poll the console dimensions at a deliberately low rate instead.
+    my Bool $windows-poll = IS-WINDOWS
+        && (now - $!last-resize-check).Num >= 0.25e0;
+    return False unless $signalled || $windows-poll;
     $!last-resize-check = now;
+
+    if $windows-poll && !$signalled {
+        my @dims = windows-console-dimensions();
+        return False unless @dims.elems == 2;
+        return False if @dims[0] == $!rows && @dims[1] == $!cols;
+    }
     self!check-terminal-resize;
 }
 
@@ -386,12 +399,13 @@ method !render-frame(Bool :$force = False --> Nil) {
     }
 
     if $any-rendered || $force {
+        my int32 $render-result;
         if $trace-on {
             my $nc-span = Selkie::Trace.start('ui.notcurses-render', cat => 'render');
-            notcurses_render(self!notcurses-handle);
-            $nc-span.finish;
+            $render-result = notcurses_render(self!notcurses-handle);
+            $nc-span.finish(result => $render-result);
         } else {
-            notcurses_render(self!notcurses-handle);
+            $render-result = notcurses_render(self!notcurses-handle);
         }
     }
     with $span {

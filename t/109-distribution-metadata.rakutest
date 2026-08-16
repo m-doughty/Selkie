@@ -7,9 +7,16 @@ my %meta = Rakudo::Internals::JSON.from-json(
 	$root.add("META6.json").slurp,
 );
 
-is %meta<version>, "0.14.4",
+is %meta<version>, "0.15.0",
 	"distribution version is the pending Selkie release";
 
+# 0.6.0 is a hard floor, not a courtesy bump. Selkie's App compares
+# notcurses_get_nblock's result against NOTCURSES-GET-ERROR, which does not
+# exist before it, and the Windows input path depends on that release's
+# notcurses fork: the CRT is put into UTF-8 mode even under
+# NCOPTION_INHIBIT_SETLOCALE (without which multi-byte glyphs are split one
+# byte per cell), and blocking_write() rejects a negative descriptor instead
+# of terminating the process.
 is-deeply %meta<depends>.grep(*.starts-with("Notcurses::Native")).List,
-	("Notcurses::Native:ver<0.5.2+>:auth<zef:apogee>",).List,
+	("Notcurses::Native:ver<0.6.0+>:auth<zef:apogee>",).List,
 	"Notcurses::Native has exactly the required Windows-loader dependency floor";

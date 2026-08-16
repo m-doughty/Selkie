@@ -82,7 +82,11 @@ my @module-files = gather {
 my @generated;
 
 for @module-files.sort -> $src {
-    my $rel     = $src.relative($lib-root);
+    # IO::Path.relative answers with the host separator: '/' on POSIX but '\'
+    # on Windows. Normalise first, or the substitutions below no-op there and
+    # we derive the module name 'Selkie\Align' and try to write
+    # docs/api/Selkie/Align.md into a directory that was never created.
+    my $rel     = $src.relative($lib-root).subst('\\', '/', :g);
     my $mod     = $rel.subst(/ '.rakumod' $ /, '').subst('/', '::', :g);
     my $outname = $rel.subst(/ '.rakumod' $ /, '.md').subst('/', '--', :g);
     my $out     = $docs-root.add($outname);

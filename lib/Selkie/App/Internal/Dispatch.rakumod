@@ -10,6 +10,26 @@ Implementation detail composed by C<Selkie::App>. Use C<Selkie::App.on-key>,
 C<Selkie::App.event-supply>, and widget C<handle-event> methods from
 application code.
 
+=head2 Input tracing
+
+Setting C<SELKIE_TERMINAL_DEBUG=1> makes this role log every raw event it
+pulls off notcurses, and every event a widget claims, to C<STDERR>:
+
+    Selkie input at=<timestamp> raw-id=<id> evtype=<n> modifiers=<n> alt=<n> focus=<Widget::Class>
+    Selkie input handled at=<timestamp> id=<id> by=<Widget::Class>
+
+This exists to diagnose input that arrives but never reaches the intended
+widget — the class of bug where a keypress is swallowed, misrouted, or lands a
+keystroke late. It answers "did notcurses deliver it, and who took it?".
+
+The trace deliberately records B<no> effective text, key character, or widget
+value: only the numeric event identity and the receiving class name. That is
+what makes it safe to leave enabled while a password field has focus. Do not
+add decoded text here.
+
+The same variable also enables an unrelated one-shot pixel diagnostic at
+startup — see C<Selkie::App>.
+
 =end pod
 
 unit role Selkie::App::Internal::Dispatch;
@@ -50,6 +70,17 @@ my constant DUPLICATE-PRESS-MS = 40;
 has %!last-accepted-press;
 
 has Supplier $!event-supplier = Supplier.new;
+
+#| Safe, opt-in native input trace. Deliberately records no effective text or
+#| widget value: this is usable while a password field has focus.
+method !trace-raw-input(Ncinput $ni --> Nil) {
+    return unless (%*ENV<SELKIE_TERMINAL_DEBUG> // '') eq '1';
+    my $focused = self.focused;
+    my Str $target = $focused.defined ?? $focused.^name !! '<none>';
+    note "Selkie input at={DateTime.now.Str} raw-id={$ni.id} evtype={$ni.evtype} "
+       ~ "modifiers={$ni.modifiers} alt={$ni.alt} focus={$target}";
+    Nil;
+}
 
 method !app-event-supply(--> Supply) {
     $!event-supplier.Supply;
@@ -189,7 +220,9 @@ method !dispatch-input-burst($nc, Selkie::Event $first, Instant $frame-start -->
         } else {
             my $ni2 = Ncinput.new;
             my $id2 = notcurses_get_nblock($nc, $ni2);
-            last if $id2 == 0 || $id2 == -1;
+            # uint32 return: an error is NOTCURSES-GET-ERROR, never -1.
+            last if $id2 == 0 || $id2 == NOTCURSES-GET-ERROR;
+            self!trace-raw-input($ni2);
             $ev2 = Selkie::Event.from-ncinput($ni2);
             $input-events++;
         }
@@ -469,7 +502,12 @@ method !widget-at(Int $y, Int $x --> Selkie::Widget) {
 method !bubble-event(Selkie::Event $ev --> Bool) {
     my $widget = self.focused;
     while $widget.defined {
-        return True if $widget.handle-event($ev);
+        if $widget.handle-event($ev) {
+            note "Selkie input handled at={DateTime.now.Str} id={$ev.id} "
+               ~ "by={$widget.^name}"
+                if (%*ENV<SELKIE_TERMINAL_DEBUG> // '') eq '1';
+            return True;
+        }
         $widget = $widget.parent;
     }
 

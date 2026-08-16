@@ -8,6 +8,30 @@ DESCRIPTION
 
 Implementation detail composed by `Selkie::App`. Use `Selkie::App.on-key`, `Selkie::App.event-supply`, and widget `handle-event` methods from application code.
 
+Input tracing
+-------------
+
+Setting `SELKIE_TERMINAL_DEBUG=1` makes this role log every raw event it pulls off notcurses, and every event a widget claims, to `STDERR`:
+
+    Selkie input at=<timestamp> raw-id=<id> evtype=<n> modifiers=<n> alt=<n> focus=<Widget::Class>
+    Selkie input handled at=<timestamp> id=<id> by=<Widget::Class>
+
+This exists to diagnose input that arrives but never reaches the intended widget — the class of bug where a keypress is swallowed, misrouted, or lands a keystroke late. It answers "did notcurses deliver it, and who took it?".
+
+The trace deliberately records **no** effective text, key character, or widget value: only the numeric event identity and the receiving class name. That is what makes it safe to leave enabled while a password field has focus. Do not add decoded text here.
+
+The same variable also enables an unrelated one-shot pixel diagnostic at startup — see `Selkie::App`.
+
+### method trace-raw-input
+
+```raku
+method trace-raw-input(
+    Notcurses::Native::Types::Ncinput $ni
+) returns Nil
+```
+
+Safe, opt-in native input trace. Deliberately records no effective text or widget value: this is usable while a password field has focus.
+
 ### method collect-escape-burst
 
 ```raku

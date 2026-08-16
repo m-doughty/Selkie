@@ -424,6 +424,7 @@ use Notcurses::Native;
 use Notcurses::Native::Types;
 use Notcurses::Native::Plane;
 use Notcurses::Native::Channel;
+use Notcurses::Native::Cell;
 
 use Selkie::Align;
 use Selkie::Alpha;
@@ -1112,6 +1113,11 @@ method greyscale-plane(--> Nil) {
     for ^$!rows -> $y {
         for ^$!cols -> $x {
             next if ncplane_at_yx_cell($!plane, $y, $x, $cell) < 0;
+            # A double-width EGC is represented by a left cell followed by a
+            # continuation cell. Staining the continuation as an independent
+            # 1x1 region can sever the EGC (observed on Windows) and erase the
+            # next wide glyph. The left-cell stain already covers the glyph.
+            next if nccell_wide_right_p($cell);
             my UInt $channels = $cell.channels;
             my UInt $grey = Selkie::Style.greyscale-channels($channels);
             next if $grey == $channels;

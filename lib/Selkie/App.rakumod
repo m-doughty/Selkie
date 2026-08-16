@@ -642,12 +642,33 @@ submethod TWEAK() {
     # shows the base-cell's channels.
     self!paint-stdplane-base if $!theme.defined;
 
-    # Drain any pending terminal responses (color queries, etc.)
-    my $drain-timeout = Timespec.new(tv_sec => 0, tv_nsec => 50_000_000);
+    # Drain delayed/fragmented terminal-query replies before focusable widgets
+    # exist (colour queries, device attributes, geometry, etc.).  Do not stop
+    # at the first empty poll after consuming input: that can eat the ESC-led
+    # first half of a fragmented report and leave its now-prefixless tail to be
+    # typed into the first focused TextInput.  Instead require a quiet gap
+    # after the last byte, with a hard overall bound for a broken terminal.
+    # `notcurses_get` takes an absolute deadline, not a relative duration;
+    # passing `{ 0, 50ms }` can block indefinitely with winpthreads under
+    # ConPTY.  Startup must never wait for input here.  Bound the drain as a
+    # further guard against a terminal or parser continuously producing data.
+    my constant STARTUP-INPUT-QUIET-SECONDS = 0.05e0;
+    my constant STARTUP-INPUT-MAX-SECONDS   = 1e0;
+    my Instant $drain-deadline = now + STARTUP-INPUT-MAX-SECONDS;
+    my Instant $quiet-deadline = now + STARTUP-INPUT-QUIET-SECONDS;
     loop {
         my $ni = Ncinput.new;
-        my $id = notcurses_get($!nc, $drain-timeout, $ni);
-        last if $id == 0;
+        my $id = notcurses_get_nblock($!nc, $ni);
+        # NOTCURSES-GET-ERROR, not -1: the binding returns uint32, so an error
+        # arrives as 4294967295. Treating it as input would re-arm the quiet
+        # deadline on every iteration and stall startup for the full hard bound.
+        last if $id == NOTCURSES-GET-ERROR;
+        if $id != 0 {
+            $quiet-deadline = now + STARTUP-INPUT-QUIET-SECONDS;
+            next;
+        }
+        last if now >= $quiet-deadline || now >= $drain-deadline;
+        sleep 0.002;
     }
 
     self!register-focus-handlers;
