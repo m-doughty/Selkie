@@ -482,7 +482,7 @@ method !load() {
     changes (terminal resize / widget cols/rows change), at which point
     we reload from the source file to avoid compounding interpolation
     loss from repeated re-scaling of an already-downscaled visual. )
-method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
+method !ensure-scaled-visual($nc, Int $blitter, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.ensure-scaled-visual', cat => 'render',
             args => %(source_id => ($!source-id // ''),
@@ -496,9 +496,14 @@ method !ensure-scaled-visual($nc, UInt $cell-px-y, UInt $cell-px-x --> Bool) {
 
     # Probe geom against the CURRENT visual to find the natural cell
     # footprint (rcelly / rcellx). These are notcurses-computed and
-    # account for cell-px geometry of the parent pile.
+    # account for cell-px geometry of the parent pile. The probe must
+    # use the ACTIVE blitter — the caller's, matching the unit that
+    # produced $cell-px-y/$cell-px-x — not a hardcoded NCBLIT_PIXEL:
+    # on a pixel-less terminal (ConPTY) a pixel probe answers in units
+    # no cell blitter will render in, and the cell-aligned target
+    # computed from it collapses to nonsense.
     my $geom = Ncvgeom.new;
-    my $probe = NcvisualOptions.new(scaling => NCSCALE_SCALE, blitter => NCBLIT_PIXEL);
+    my $probe = NcvisualOptions.new(scaling => NCSCALE_SCALE, :$blitter);
     $probe.set-plane(self.plane);
     ncvisual_geom($nc, $!visual, $probe, $geom);
 
@@ -873,12 +878,23 @@ method render-viewport-crop(
     my $blitter = $pixel-impl > 0 ?? NCBLIT_PIXEL
                                   !! ncvisual_media_defblitter($nc, NCSCALE_SCALE);
 
-    my uint32 $pxy = 0; my uint32 $pxx = 0;
-    my uint32 $cdy = 0; my uint32 $cdx = 0;
-    my uint32 $bmy = 0; my uint32 $bmx = 0;
-    ncplane_pixel_geom($parent-plane, $pxy, $pxx, $cdy, $cdx, $bmy, $bmx);
-    my UInt $cell-px-y = $cdy.UInt max 1;
-    my UInt $cell-px-x = $cdx.UInt max 1;
+    # Per-cell source-pixel unit of the ACTIVE blitter, from notcurses's
+    # own geometry (Ncvgeom.scaley/scalex): font pixels per cell under
+    # NCBLIT_PIXEL, the blitter's logical ratio under cell blitters
+    # (2×1 for halfblocks). This must NOT come from ncplane_pixel_geom:
+    # terminals without pixel graphics — every Windows terminal behind
+    # ConPTY — report cell-pixel dims of 0, and the old `max 1` clamp
+    # then scaled every image to one source pixel per cell, after which
+    # the crop math concluded the image was invisible and cached an
+    # "emit nothing" verdict. Images in viewport-cropping containers
+    # (ViewportedCardList — Cantina's chat view) rendered as blank
+    # holes on any pixel-less terminal.
+    my $unit-geom = Ncvgeom.new;
+    my $unit-probe = NcvisualOptions.new(scaling => NCSCALE_SCALE, :$blitter);
+    $unit-probe.set-plane(self.plane);
+    ncvisual_geom($nc, $!visual, $unit-probe, $unit-geom);
+    my UInt $cell-px-y = $unit-geom.scaley.UInt max 1;
+    my UInt $cell-px-x = $unit-geom.scalex.UInt max 1;
 
     # Cache diff, the crop-path counterpart of render's :711-725 check.
     # Everything downstream of here is a pure function of these inputs
@@ -934,7 +950,7 @@ method render-viewport-crop(
         # blit parameters. NCSCALE_STRETCH blits the source crop into
         # a plane whose pixel rect equals the crop's pixel rect — 1:1
         # rendering, no aspect drift, no scale_visual call.
-        self!ensure-scaled-visual($nc, $cell-px-y, $cell-px-x);
+        self!ensure-scaled-visual($nc, $blitter, $cell-px-y, $cell-px-x);
 
         # Re-probe geom against the now-cell-aligned visual; rcelly
         # and rcellx are now `pixy / cell-px-y` and `pixx / cell-px-x`

@@ -66,7 +66,7 @@ my $stage-path = $scratch.add("fixture-stage.txt");
 my $last-stage = $stage-path.e ?? $stage-path.slurp.chomp !! "not started";
 
 subtest "redirect and restore are isolated in a subprocess" => {
-	plan 7;
+	plan 9;
 
 	ok !$timed-out, "roundtrip probe completes within 20 seconds"
 		or diag "last stage: $last-stage";
@@ -79,17 +79,21 @@ subtest "redirect and restore are isolated in a subprocess" => {
 	like $log-a, /^ "=== session " /, "install creates the parent and writes a session banner";
 	like $log-a, / "raku-marker-a" \n "native-marker-a" /,
 		"Raku and platform-native stderr writes reach the first log";
+	like $log-a, / "ucrt-marker-a" /,
+		"C-runtime FILE* stderr writes (the GLib/libvips path) reach the first log";
 
 	my $log-b-path = $scratch.add("second error.log");
 	my $log-b = $log-b-path.e ?? $log-b-path.slurp !! "";
 	like $log-b, / "raku-marker-b" \n "native-marker-b" /,
 		"a later install redirects both stderr views to the new log";
+	like $log-b, / "ucrt-marker-b" /,
+		"a later install re-points the C-runtime stderr view too";
 	unlike $log-a, / "marker-b" /,
 		"switching logs leaves no stale redirect to the old file";
 };
 
 subtest "disabled and failed installs leave stderr usable" => {
-	plan 7;
+	plan 8;
 
 	my $process-log-path = $scratch.add("process error.log");
 	my $process-log = $process-log-path.e ?? $process-log-path.slurp !! "";
@@ -99,11 +103,13 @@ subtest "disabled and failed installs leave stderr usable" => {
 		"the process stderr helper restores an independent handle value";
 	like $stderr, / "restored-marker" \n "native-restored-marker" /,
 		"uninstall restores both platform stderr views";
+	like $stderr, / "ucrt-restored-marker" /,
+		"uninstall restores the C-runtime stderr view to the original target";
 	like $stderr, / "blank-path-marker" /, "a blank path is a no-op";
 	like $stderr, / "unopenable-path-marker" /,
 		"an unopenable path fails open without breaking stderr";
-	unlike $stderr, / "raku-marker-a" | "native-marker-a" /,
+	unlike $stderr, / "raku-marker-a" | "native-marker-a" | "ucrt-marker-a" /,
 		"first-session writes do not leak to restored stderr";
-	unlike $stderr, / "raku-marker-b" | "native-marker-b" /,
+	unlike $stderr, / "raku-marker-b" | "native-marker-b" | "ucrt-marker-b" /,
 		"second-session writes do not leak to restored stderr";
 };

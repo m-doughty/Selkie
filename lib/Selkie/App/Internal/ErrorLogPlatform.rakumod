@@ -18,8 +18,12 @@ use Selkie::App::Internal::PosixFD;
 
 # Official Windows MoarVM builds use /MT, so their integer file descriptors
 # belong to a private, statically linked CRT.  No NativeCall DLL owns that
-# descriptor table.  Windows therefore redirects Raku's PROCESS::<$ERR>
-# object and the independent Win32 standard handle; only POSIX mutates fd 2.
+# descriptor table, and MoarVM descriptors must never be passed to another
+# CRT.  Windows therefore redirects three independent stderr views: Raku's
+# PROCESS::<$ERR> object, the Win32 standard handle, and — with descriptors
+# created wholly inside ucrtbase (see the ucrt-* subs below) — the shared
+# UCRT's fd 2, which C-level fprintf(stderr) writers go through.  POSIX has
+# a single libc, so mutating fd 2 there covers everything at once.
 our sub error-log-api-spec(Bool:D $is-win --> Map:D) is export(:test) {
 	$is-win
 		?? Map.new(
@@ -68,3 +72,32 @@ our sub windows-create-file(
 ) is export is native("kernel32") is symbol("CreateFileW") { * }
 our sub windows-close-handle(Pointer --> int32) is export
 	is native("kernel32") is symbol("CloseHandle") { * }
+
+# The shared Universal CRT (ucrtbase.dll) keeps its own descriptor table and
+# FILE* set, bound to the console at process start and never re-read from the
+# Win32 standard-handle table.  Every MSYS2-ucrt64 or modern-MSVC DLL in the
+# process — GLib/libvips warnings, sqlcipher diagnostics, ffmpeg chatter —
+# fprintf(stderr)s through it, so SetStdHandle alone leaves all of that on the
+# terminal, where a single newline scrolls the TUI behind notcurses' back.
+# Redirect it the same way the POSIX path redirects fd 2, but with both fds
+# created *inside ucrtbase*: _wopen the log, _dup2 it over ucrt fd 2, keep a
+# _dup of the original for restore.  MoarVM's private /MT CRT is never
+# involved, so the caveat at the top of this file is respected.
+our constant UCRT-O-WRONLY is export = 0x0001;
+our constant UCRT-O-APPEND is export = 0x0008;
+our constant UCRT-O-CREAT  is export = 0x0100;
+our constant UCRT-O-BINARY is export = 0x8000;
+our constant UCRT-S-IREAD-IWRITE is export = 0x0180;
+our constant WINDOWS-HANDLE-FLAG-PROTECT-FROM-CLOSE is export = 0x0002;
+our sub ucrt-dup(int32 --> int32) is export
+	is native("ucrtbase") is symbol("_dup") { * }
+our sub ucrt-dup2(int32, int32 --> int32) is export
+	is native("ucrtbase") is symbol("_dup2") { * }
+our sub ucrt-close(int32 --> int32) is export
+	is native("ucrtbase") is symbol("_close") { * }
+our sub ucrt-wopen(Str is encoded("utf16"), int32, int32 --> int32) is export
+	is native("ucrtbase") is symbol("_wopen") { * }
+our sub ucrt-get-osfhandle(int32 --> Pointer) is export
+	is native("ucrtbase") is symbol("_get_osfhandle") { * }
+our sub windows-set-handle-information(Pointer, uint32, uint32 --> int32) is export
+	is native("kernel32") is symbol("SetHandleInformation") { * }

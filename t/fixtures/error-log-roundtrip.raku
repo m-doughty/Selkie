@@ -16,6 +16,28 @@ sub posix-write(int32, Str, size_t --> ssize_t)
 	is native is symbol("write") { * }
 sub windows-write-file(Pointer, Str, uint32, uint32 is rw, Pointer --> int32)
 	is native("kernel32") is symbol("WriteFile") { * }
+sub ucrt-iob(uint32 --> Pointer)
+	is native("ucrtbase") is symbol("__acrt_iob_func") { * }
+sub ucrt-fputs(Str, Pointer --> int32)
+	is native("ucrtbase") is symbol("fputs") { * }
+sub ucrt-fflush(Pointer --> int32)
+	is native("ucrtbase") is symbol("fflush") { * }
+
+# What GLib/libvips/sqlcipher do on Windows: fprintf through the shared
+# UCRT's FILE* stderr — a third stderr view beyond the Win32 handle table
+# and Raku's $*ERR, with its own descriptor table inside ucrtbase.  On
+# POSIX there is only one libc, so the plain fd-2 write covers it.
+sub crt-stderr(Str:D $message --> Nil) {
+	if $*DISTRO.is-win {
+		my $file = ucrt-iob(2);
+		die "ucrt stderr FILE* unavailable" unless $file && $file.Int != 0;
+		die "ucrt stderr write failed" if ucrt-fputs($message, $file) < 0;
+		ucrt-fflush($file);
+		return;
+	}
+	my $written = posix-write(2, $message, $message.encode.bytes);
+	die "crt stderr write failed" unless $written == $message.encode.bytes;
+}
 
 sub native-stderr(Str:D $message --> Nil) {
 	my $written = $message.encode.bytes;
@@ -96,6 +118,7 @@ enter-stage("first redirected writes");
 $*ERR.say("raku-marker-a");
 $*ERR.flush;
 native-stderr("native-marker-a\n");
+crt-stderr("ucrt-marker-a\n");
 enter-stage("first uninstall");
 $probe.uninstall;
 if IS-WINDOWS {
@@ -110,6 +133,7 @@ enter-stage("restored stderr write");
 $*ERR.say("restored-marker");
 $*ERR.flush;
 native-stderr("native-restored-marker\n");
+crt-stderr("ucrt-restored-marker\n");
 
 enter-stage("blank-path install");
 $probe.install("   ");
@@ -128,6 +152,7 @@ $probe.install($log-b.Str);
 $*ERR.say("raku-marker-b");
 $*ERR.flush;
 native-stderr("native-marker-b\n");
+crt-stderr("ucrt-marker-b\n");
 enter-stage("second uninstall");
 $probe.uninstall;
 $probe.uninstall;

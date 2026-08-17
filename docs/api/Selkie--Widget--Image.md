@@ -211,6 +211,7 @@ Unload the current image and clear the widget (file or RGBA source).
 ```raku
 method ensure-scaled-visual(
     $nc,
+    Int $blitter,
     Int $cell-px-y where { ... },
     Int $cell-px-x where { ... }
 ) returns Bool

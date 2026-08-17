@@ -21,6 +21,7 @@ has IO::Handle $!saved-process-stderr;
 has Pointer $!saved-windows-stderr-handle;
 has Pointer $!windows-error-log-handle;
 has Bool $!windows-stderr-synchronized = False;
+has Int $!saved-ucrt-stderr-fd;
 has IO::Handle $!error-log-handle;
 
 my constant INVALID-HANDLE-VALUE = -1;
@@ -117,6 +118,17 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
         $!windows-error-log-handle = $log-windows-handle;
         $!windows-stderr-synchronized = True;
         self!replace-process-stderr($handle);
+
+        # Third view: the shared UCRT's fd 2, which every ucrt-linked DLL's
+        # fprintf(stderr) goes through (GLib/libvips warnings, sqlcipher
+        # diagnostics).  ucrtbase bound it to the console at startup and
+        # never re-reads the std-handle table, so without this a single
+        # C-level warning line scrolls the terminal behind notcurses' back
+        # and the next damage-diff render leaves a hole of stale text.
+        # Same dup/dup2/restore dance as the POSIX branch below, only with
+        # both descriptors created inside ucrtbase; best-effort, and a
+        # failure leaves the two redirects above fully active.
+        self!redirect-ucrt-stderr($clean-path);
         return;
     }
 
@@ -146,6 +158,69 @@ method !install-error-log-unlocked(Str:D $path --> Nil) {
     $!saved-stderr-fd = $saved;
 }
 
+method !redirect-ucrt-stderr(Str:D $clean-path --> Nil) {
+    # _dup duplicates the kernel object into a fresh fd, so the original
+    # stream survives for the restore below no matter what happens to
+    # fd 2 in between.
+    my $saved = try ucrt-dup(2);
+    return unless $saved.defined && $saved >= 0;
+
+    # _dup2 closes whatever HANDLE currently backs ucrt fd 2 — and that is
+    # the very handle value MoarVM's own stderr (the IO::Handle preserved
+    # by !replace-process-stderr) wraps, because both were seeded from the
+    # same GetStdHandle at process start.  Letting the close through kills
+    # $*ERR for the rest of the process ("Bad file descriptor" on the
+    # first write after restore).  PROTECT_FROM_CLOSE makes _dup2's
+    # internal CloseHandle fail harmlessly (release CRT ignores it; a
+    # debugger surfaces it as a first-chance exception), and the flag is
+    # dropped again straight after so process shutdown can close the
+    # handle normally.
+    my $orig-handle = try ucrt-get-osfhandle(2);
+    my Bool $protected = False;
+    if $orig-handle && $orig-handle.Int != 0 && $orig-handle.Int != -1 {
+        $protected = ?(try windows-set-handle-information(
+            $orig-handle,
+            WINDOWS-HANDLE-FLAG-PROTECT-FROM-CLOSE,
+            WINDOWS-HANDLE-FLAG-PROTECT-FROM-CLOSE,
+        ));
+    }
+    LEAVE {
+        try windows-set-handle-information(
+            $orig-handle,
+            WINDOWS-HANDLE-FLAG-PROTECT-FROM-CLOSE,
+            0,
+        ) if $protected;
+    }
+    unless $protected {
+        try ucrt-close($saved);
+        return;
+    }
+
+    my $log-fd = try ucrt-wopen(
+        $clean-path.IO.absolute.Str,
+        UCRT-O-WRONLY +| UCRT-O-APPEND +| UCRT-O-CREAT +| UCRT-O-BINARY,
+        UCRT-S-IREAD-IWRITE,
+    );
+    unless $log-fd.defined && $log-fd >= 0 {
+        try ucrt-close($saved);
+        return;
+    }
+    my $rc = try ucrt-dup2($log-fd, 2);
+    try ucrt-close($log-fd);
+    unless $rc.defined && $rc >= 0 {
+        try ucrt-close($saved);
+        return;
+    }
+    $!saved-ucrt-stderr-fd = $saved;
+}
+
+method !restore-ucrt-stderr(--> Nil) {
+    return unless $!saved-ucrt-stderr-fd.defined && $!saved-ucrt-stderr-fd >= 0;
+    try ucrt-dup2($!saved-ucrt-stderr-fd, 2);
+    try ucrt-close($!saved-ucrt-stderr-fd);
+    $!saved-ucrt-stderr-fd = Int;
+}
+
 method !install-error-log(Str:D $path --> Nil) {
     $ERROR-LOG-LOCK.protect: {
         self!install-error-log-unlocked($path);
@@ -154,6 +229,7 @@ method !install-error-log(Str:D $path --> Nil) {
 
 method !uninstall-error-log-unlocked(--> Nil) {
     if IS-WINDOWS && $!windows-stderr-synchronized {
+        self!restore-ucrt-stderr;
         self!restore-process-stderr;
         my $restored = $!saved-windows-stderr-handle.defined
             && (try windows-set-std-handle(

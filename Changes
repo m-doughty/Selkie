@@ -1,6 +1,53 @@
 
 Revision history for Selkie
 
+{{$NEXT}}
+
+0.15.1  2026-08-17T20:38:04+01:00
+
+    - Derive the per-cell source-pixel unit for viewport-cropped images
+      from ncvisual_geom under the active blitter (Ncvgeom.scaley /
+      scalex) instead of ncplane_pixel_geom. On a terminal with no pixel
+      graphics — every Windows terminal behind ConPTY — pixel_geom
+      reports cell-pixel dims of 0; the old `max 1` clamp then scaled
+      every image to one source pixel per cell, the crop math concluded
+      the image was invisible, and that "emit nothing" verdict was
+      cached. Images inside viewport-cropping containers
+      (ViewportedCardList) rendered as permanent blank holes showing
+      whatever the terminal held beneath, most visibly right after a
+      modal over the list closed. The pre-scale helper's geometry probe
+      now also uses the active blitter rather than a hardcoded
+      NCBLIT_PIXEL, so its cell-aligned target is computed in the same
+      unit.
+
+    - Raise the Notcurses::Native floor to 0.6.2 for its notcurses
+      fork's ConPTY clear fix (ESCAPE_CLEAR homes the cursor before
+      ED(2)), which the Windows render loop depends on.
+
+    - Redirect the shared UCRT's stderr on Windows as well. The
+      error-log redirect covered Raku's $*ERR and the Win32 standard
+      handle, but ucrtbase.dll binds its own fd 2 (and the FILE*
+      stderr behind it) to the console at process start and never
+      re-reads the standard-handle table — so every C-level
+      fprintf(stderr) from a ucrt-linked DLL (GLib/libvips warnings,
+      sqlcipher diagnostics) still reached the terminal, where a
+      single newline scrolls the screen behind notcurses' back and
+      the damage-diff repaint then leaves stale terminal text
+      wherever notcurses believes cells are unchanged — seen as a
+      modal-footprint "hole" after close-modal, proven byte-level
+      with a CreatePseudoConsole capture. The redirect now also
+      _dup2s a ucrtbase-opened log descriptor over ucrt fd 2 (both
+      descriptors created inside ucrtbase; MoarVM's private CRT is
+      never touched), with the original stderr HANDLE protected from
+      _dup2's internal close via HANDLE_FLAG_PROTECT_FROM_CLOSE —
+      without that, restoring $*ERR after uninstall hands MoarVM a
+      dead handle. Uninstall restores the saved duplicate.
+
+    - Document that apps must pass a boot-time error-log at
+      construction rather than booting with it unset and calling
+      set-error-log later. While the redirect is absent, any stderr
+      line printed by the terminal corrupts the TUI as above.
+
 0.15.0  2026-08-16T21:40:00+01:00
 
     - Raise the Notcurses::Native floor to 0.6.0. This is a hard

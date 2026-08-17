@@ -1333,8 +1333,21 @@ method DESTROY() {
     runtime event. App::Cantina is the canonical consumer: the path is
     C<{cantina-home}/{db-name}/error.log>, and C<db-name> is only
     known after the user selects / creates a profile on the login
-    screen. The app boots with C<error-log> unset, then calls
-    C<set-error-log> from its post-login handler.
+    screen. The app boots with C<error-log> pointing at a global
+    boot-time log, then calls C<set-error-log> from its post-login
+    handler to re-point the redirect at the profile's own file.
+
+    B<Do not boot with C<error-log> unset and install one later.>
+    Stderr and TUI cells cannot share a terminal: while the redirect
+    is absent, any warning that reaches stderr is printed at the
+    terminal cursor, and its newline scrolls the whole screen behind
+    notcurses' back. notcurses trusts its own model of the screen, so
+    subsequent renders repaint only cells it believes changed and the
+    scrolled remnants persist as stale terminal text until something
+    happens to paint over them (most visibly after a modal close, in
+    the modal's footprint). Pass a boot-time path at construction —
+    the redirect installs before C<notcurses_init> — and re-point it
+    here once the real location is known.
 
     A new session banner is written to the new log file on each
     invocation so interleaved runs stay navigable. No-op (save for the
