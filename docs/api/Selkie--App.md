@@ -230,6 +230,47 @@ $app.on-key('ctrl+n', :screen('notes'), -> $ { create-note });
 $app.on-key('ctrl+q', -> $ { $app.quit });   # unscoped = every screen
 ```
 
+Focus eligibility
+-----------------
+
+Every focus path in Selkie — `focus`, Tab / Shift-Tab cycling, click-to-focus, the per-frame focus invariant, and the focus restored when a modal closes or a screen comes back — asks the same question first, through `focus-eligible`:
+
+  * A widget is eligible only if it is defined and not destroyed, **and** neither it nor any of its ancestors is `disabled`.
+
+The ancestor half of that rule is what keeps input reachable. Disabling a container is how apps switch a whole region off — a collapsed side pane, a form section that doesn't apply to the current mode, a panel behind a busy indicator — and only the container is usually flagged; its children keep their own `disabled` at False. A rule that looked at the focused widget alone would happily leave focus parked on a control inside such a region, where arrow keys and Enter reach a widget the user can't see or act on while global chords still work. That is an input wedge, and it is indistinguishable from a hung app.
+
+So disabling a container evicts focus from it:
+
+```raku
+$app.focus($field-inside-pane);
+$pane.set-disabled(True);       # collapse the pane
+
+# Next frame: the focus invariant sees an ineligible focus and
+# re-homes to the first eligible focusable on the surface.
+$app.check-focus-invariant;
+$app.focused;                   # something outside $pane
+
+$app.focus($field-inside-pane); # refused while $pane is disabled
+$pane.set-disabled(False);
+$app.focus($field-inside-pane); # accepted again
+```
+
+The rule also covers teardown: focus never stays on a widget that has been destroyed. `Selkie::Container.remove` destroys a child without clearing its `parent`, so a removed widget still walks up to the live root — the attachment test the invariant has always run cannot see that on its own, and `is-destroyed` is what closes it.
+
+`focus-eligible` is a class method — `Selkie::App.focus-eligible($w)` works without an App instance, so app code and tests can ask the same question the framework does.
+
+**Behaviour note.** Before this rule was ancestor-aware, a widget inside a disabled subtree could be focused directly and could keep focus indefinitely. Apps that relied on focusing a control inside a disabled container must enable the container first.
+
+What the rule deliberately does **not** consult:
+
+  * **`focusable`.** `focus` has always accepted a non-focusable widget when an app asks for it by hand — `focusable` gates the Tab cycle, not direct focus.
+
+  * **The park latch (`is-parked`).** Parking is layout state, refreshed by the layout pass, and it is legitimately stale outside one: parking a screen recurses into its children, but reactivating it repositions only the root, so every child still reads as parked until the next render lays them out. A focus rule keyed on it would blank focus on every screen switch.
+
+  * **Zero viewport extents.** `viewport-rows` / `viewport-cols` are propagated by layout containers as a courtesy; a custom container is free never to call `set-viewport` (the example in [Selkie::Container](Selkie--Container.md) doesn't). Zero there means "nobody said", not "hidden".
+
+If your app hides a region by some route other than `set-disabled`, disable the region as well — that is the signal the focus machinery reads.
+
 Reacting to terminal resizes
 ----------------------------
 
@@ -544,7 +585,7 @@ method focus(
 ) returns Mu
 ```
 
-Move focus to a specific widget. The previously-focused widget's `set-focused(False)` is called (if it has one); the new widget's `set-focused(True)` is called. A `ui/focus` event is dispatched to the store so subscribers (e.g. `Selkie::Widget::Border`) can update their appearance. Passing an undefined widget is treated as "focus the first focusable on the active surface" — Selkie maintains the invariant that `$!focused` is attached whenever focusable widgets exist. The only legitimate "focus: nothing" state is a surface with zero focusables, in which case `$!focused` stays undefined. A `disabled` widget is refused outright: the call is a no-op and focus stays where it was. That mirrors the Tab cycle and click-to-focus, both of which skip disabled subtrees, and it means code that focuses a field after a store update doesn't have to re-check whether the field happens to be disabled right now.
+Move focus to a specific widget. The previously-focused widget's `set-focused(False)` is called (if it has one); the new widget's `set-focused(True)` is called. A `ui/focus` event is dispatched to the store so subscribers (e.g. `Selkie::Widget::Border`) can update their appearance. Passing an undefined widget is treated as "focus the first focusable on the active surface" — Selkie maintains the invariant that `$!focused` is attached whenever focusable widgets exist. The only legitimate "focus: nothing" state is a surface with zero focusables, in which case `$!focused` stays undefined. A widget in a `disabled` subtree — disabled itself, or with a disabled ancestor — is refused outright: the call is a no-op and focus stays where it was. That mirrors the Tab cycle and click-to-focus, both of which skip disabled subtrees, and it means code that focuses a field after a store update doesn't have to re-check whether the field happens to be disabled right now. See "Focus eligibility" above.
 
 ### method focus-eligible
 
@@ -554,7 +595,7 @@ method focus-eligible(
 ) returns Bool
 ```
 
-True iff `$w` is a widget `focus` will actually move focus to: defined, and not `disabled`. Deliberately does **not** consult `focusable`. `focus` has always accepted a non-focusable widget when an app asks for it explicitly — `focusable` gates the Tab cycle, not direct focus — and narrowing that here would break apps that focus a custom surface by hand. Public (rather than private with a leading bang) for the same reason `widget-attached` is: `Selkie::App.focus-eligible(...)` works against the type object, so the rule is testable without constructing an App (which would require `notcurses_init`).
+True iff `$w` is a widget `focus` will actually move focus to: defined, not destroyed, and with no `disabled` widget anywhere between it and the root of its tree — itself included. The ancestor walk is the whole point. `disabled` is inherited by a subtree visually and on every focus path, but only the widget the app disabled carries the flag; asking the focused widget alone would leave focus stranded inside a switched-off region, where arrows and Enter reach a control nobody can see. See "Focus eligibility" in this module's documentation for the full contract, including what the rule deliberately ignores (`focusable`, the park latch, viewport extents). A destroyed widget (`is-destroyed`) is refused for the same reason it is never rendered: its plane is gone. That matters on the removal path in particular, because `Selkie::Container.remove` destroys a child without clearing its `parent` — a removed widget still walks up to the live root, so the attachment test alone would keep calling it focusable. Cost is one attribute read per ancestor, no allocation — parent chains are a handful of widgets deep and this runs on the frame path. The walk takes its hops through `Selkie::Tree`'s `next-ancestor`, so a cyclic tree dies loudly instead of spinning the render thread. Public (rather than private with a leading bang) for the same reason `widget-attached` is: `Selkie::App.focus-eligible(...)` works against the type object, so the rule is testable without constructing an App (which would require `notcurses_init`).
 
 ### method widget-attached
 

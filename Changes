@@ -3,6 +3,105 @@ Revision history for Selkie
 
 {{$NEXT}}
 
+0.16.0  2026-08-21T22:01:26+01:00
+
+    - Focus eligibility is now an ancestor question. A widget is
+      focusable only while it and every one of its ancestors is
+      enabled and undestroyed, and every focus path — App.focus, the
+      Tab cycle, click-to-focus, the per-frame invariant, per-screen
+      focus memory and the focus restored when a modal closes — asks
+      App.focus-eligible, which walks the chain. Previously each of
+      those looked at the focused widget's own `disabled` flag alone,
+      so an app that switched a region off by disabling its container
+      (or just its border — the usual idiom for a collapsible pane)
+      left focus parked inside it: arrows and Enter went to a control
+      the user could neither see nor act on while global chords kept
+      working, which is indistinguishable from a hung app. Disabling a
+      container now evicts focus from it on the next frame, and a
+      saved focus that became ineligible while a modal or another
+      screen was up falls back to the first eligible widget instead of
+      being restored. Destroyed widgets are covered by the same rule,
+      which closes a gap the attachment check could not see:
+      Container.remove destroys a child without clearing its `parent`,
+      so a removed widget still walked up to the live root. Apps that
+      deliberately focused a control inside a disabled container must
+      now enable the container first. Parking and zero viewport
+      extents are deliberately NOT part of the rule — see "Focus
+      eligibility" in Selkie::App for why.
+
+    - Every parent-chain walk on the frame path now hops through
+      Selkie::Tree's new `next-ancestor`, which dies with
+      X::Selkie::WidgetCycle once a single walk exceeds 256 hops.
+      `parent` is a writable attribute, so one mis-ordered reparent
+      could make a widget its own ancestor and turn focus validation,
+      dirty propagation, event bubbling or effective-bounds clipping
+      into an infinite spin — a frozen screen with every key dead and
+      no crash to look at, which is the worst failure shape a TUI has.
+      The guard costs one integer comparison per hop, allocates
+      nothing, and reports the widgets in the loop by class and id so
+      the reparenting bug is findable. X::Selkie::WidgetCycle ships as
+      a compunit of its own, so a CATCH block names it exactly as
+      written.
+
+    - Mouse capture no longer outlives the widget it names. A press
+      captures the widget under the pointer so the drag and release
+      that follow keep reaching it, but a release is not guaranteed to
+      arrive, and every later motion event is routed to whoever holds
+      a capture — so a leaked entry could deliver motion into a
+      destroyed widget's freed plane. Widget teardown now announces
+      itself through Selkie::Tree (App installs the observer at init;
+      the announcement is thread-safe, since Widget.DESTROY can run on
+      the GC finalizer thread), the capture table is pruned on the
+      next mouse event, and every read of a capture re-checks that the
+      widget is undestroyed and still attached to the surface that
+      owns input. Widgets gained an `is-destroyed` latch, which is the
+      honest test for "torn down" that a plane check cannot give (a
+      never-mounted widget has no plane either).
+
+    - ViewportedCardList now sends an explicit zero-extent
+      render-viewport-crop notification when a nested crop widget
+      leaves the viewport before its still-visible card. Image handles
+      that edge by immediately and idempotently destroying its
+      crop-owned blit plane. This prevents the last cropped avatar row
+      from sticking at a viewport edge until an idle full refresh; the
+      notification returns before source loading or blitter geometry,
+      leaving the Windows/ConPTY image path unchanged.
+
+    - ViewportedCardList's backing plane is now a 1×1 coordinate
+      anchor instead of a content-sized framebuffer. Card planes are
+      bound to it at content coordinates and notcurses does not clip a
+      child to its parent's rectangle, so nothing ever needed the
+      parent to span the content: the only thing read off the anchor is
+      its origin, which the merge subtracts to recover content-space
+      positions, and its own cells were never painted. Sizing it to the
+      content allocated an nccell framebuffer proportional to the whole
+      list — a long transcript at 11,600 rows × 92 columns is roughly
+      17MB — and ncplane_erase memset all of it on every layout-dirty
+      frame, which is every scroll keystroke, every add-item, every
+      set-item-height and every resize. Both the allocation and the
+      per-frame erase are gone; per-frame cost is now O(viewport)
+      rather than O(total content). Rendered output is unchanged.
+
+    - ViewportedCardList now honours the per-card :min-display-height
+      passed to add-item, which it previously accepted and ignored. A
+      card clipped by the top or bottom viewport edge to fewer rows
+      than it declared usable is parked, leaving its band of the
+      viewport empty, rather than drawn as a sliver with a stray
+      border edge merging into its neighbour — matching CardList. The
+      threshold is capped by the card's own height (a card shorter than
+      its declared minimum still renders in full) and by the viewport
+      height (a card tall enough to cover the pane is never parked out
+      from under the reader). The default of 1 keeps the previous
+      any-positive-sliver behaviour exactly.
+
+    - ViewportedCardList calls an optional set-selected(Bool) hook on a
+      card's widget when its selected state changes, and again on the
+      first frame after the card re-enters the viewport. Selection was
+      previously expressed only through a card's :border, leaving cards
+      registered without one with no selection affordance at all. The
+      hook is duck-typed like set-clipped / prepare-visible, and probed
+      once per card at add-item time rather than per frame.
+
 0.15.1  2026-08-17T20:38:04+01:00
 
     - Derive the per-cell source-pixel unit for viewport-cropped images

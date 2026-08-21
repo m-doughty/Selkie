@@ -10,11 +10,17 @@ Implementation detail composed by C<Selkie::App>. Use C<Selkie::App.focus>,
 C<Selkie::App.focused>, C<Selkie::App.focus-next>, C<Selkie::App.focus-prev>,
 and C<Selkie::App.widget-attached> from application code.
 
+Every path here — first-focusable, the Tab cycle, the per-frame
+invariant, and per-screen focus memory — decides what focus may land on
+through C<Selkie::App.focus-eligible>, which is the one place the rule
+lives. See "Focus eligibility" in L<Selkie::App>.
+
 =end pod
 
 unit role Selkie::App::Internal::FocusTree;
 
 use Selkie::Widget;
+use Selkie::Tree;
 
 has Selkie::Widget $!focused;
 
@@ -45,9 +51,15 @@ method !remember-screen-focus($name, $root --> Nil) {
     }
 }
 
+# A remembered focus has to clear the same bar a fresh one does: the
+# screen it belongs to may well have had a region disabled while it was
+# away, and restoring into it would re-create the wedge the focus
+# invariant exists to prevent.
 method !restore-screen-focus(Str:D $name, $root --> Nil) {
     my $target = %!screen-focus{$name};
-    if $target.defined && self!widget-attached-to($target, $root) {
+    if $target.defined && self.focus-eligible($target)
+        && self!widget-attached-to($target, $root)
+    {
         self!focus-widget($target);
     } else {
         %!screen-focus{$name}:delete;
@@ -55,12 +67,20 @@ method !restore-screen-focus(Str:D $name, $root --> Nil) {
     }
 }
 
+# The eligibility filter is not redundant with focusable-descendants'
+# own disabled skip. That walk starts *below* the surface root, so a
+# disabled root (or modal) still yields its children; it also can't
+# speak for a custom container whose focusable-descendants override
+# forgets the skip. Running every candidate past App.focus-eligible
+# makes the App-level rule the single authority on what focus can land
+# on, at one short ancestor walk per candidate — and only when focus
+# actually moves, never per frame.
 method !first-focusable(--> Selkie::Widget) {
     my $top = self!active-modal;
     my @fd = $top.defined
         ?? $top.focusable-descendants.List
         !! self.screen-manager.focusable-descendants.List;
-    @fd[0] // Selkie::Widget;
+    @fd.first({ self.focus-eligible($_) }) // Selkie::Widget;
 }
 
 method !focus-root() {
@@ -72,26 +92,43 @@ method !widget-attached-to(Selkie::Widget $w, $root --> Bool) {
     return False without $w;
     return False without $root;
     my $node = $w;
+    my int $hops = 0;
     while $node.defined {
         return True if $node === $root;
-        $node = $node.parent;
+        $node = next-ancestor($node, $hops);
+        $hops = $hops + 1;
     }
     False;
 }
 
-# Two ways focus goes stale, both re-homed the same way:
+# Four ways focus goes stale, all re-homed the same way:
 #
 #   1. The focused widget was detached (container removed, screen
-#      destroyed) — the original reason this guard exists.
-#   2. The focused widget was disabled while it held focus. Nothing
+#      destroyed) — the original reason this guard exists. Note that
+#      `Selkie::Container.remove` destroys a child without clearing
+#      its `parent`, so removal alone does not fail the attachment
+#      test; App.focus-eligible's is-destroyed check is what catches
+#      that half.
+#   2. The focused widget was destroyed while it held focus — a
+#      rebuilt list, a swapped pane, a container clear.
+#   3. The focused widget was disabled while it held focus. Nothing
 #      else would evict it: set-disabled runs on the widget, which has
 #      no route back to the App, so keystrokes would keep arriving at
-#      a greyed-out control until the user Tabbed away. first-focusable
-#      already skips disabled subtrees, so the re-home lands somewhere
-#      live.
+#      a greyed-out control until the user Tabbed away.
+#   4. An ANCESTOR of the focused widget was disabled while it held
+#      focus — the collapsed-pane shape, where an app switches a
+#      region off by disabling the container (or just its border) and
+#      leaves the controls inside it alone. Case 3's check never saw
+#      this: the focused widget's own flag is still False. The result
+#      was a wedge — arrows and Enter went to a control the user could
+#      neither see nor act on, while global chords still worked, which
+#      is indistinguishable from a hung app.
+#
+# App.focus-eligible owns the rule and walks the chain; first-focusable
+# applies the same rule, so the re-home always lands somewhere live.
 method !check-focus-invariant(--> Nil) {
     return unless $!focused.defined;
-    return if !$!focused.disabled
+    return if self.focus-eligible($!focused)
            && self!widget-attached-to($!focused, self!focus-root);
     self!focus-widget(self!first-focusable);
 }
@@ -117,9 +154,12 @@ method !process-focus-actions(--> Nil) {
 
 method !do-focus-cycle(Int $direction --> Nil) {
     my $top = self!active-modal;
-    my @focusable = $top.defined
+    my @candidates = $top.defined
         ?? $top.focusable-descendants.List
         !! self.screen-manager.focusable-descendants.List;
+    # Same authority as !first-focusable: Tab can only ever land where
+    # `focus` itself would accept a target.
+    my @focusable = @candidates.grep({ self.focus-eligible($_) }).List;
     return unless @focusable;
 
     if $!focused.defined {

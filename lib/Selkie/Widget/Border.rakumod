@@ -257,6 +257,7 @@ use Selkie::Container;
 use Selkie::Style;
 use Selkie::Event;
 use Selkie::BorderStyle;
+use Selkie::Tree;
 
 unit class Selkie::Widget::Border does Selkie::Container;
 
@@ -562,10 +563,12 @@ method on-store-attached($store) {
 method !is-descendant(Selkie::Widget $widget --> Bool) {
     # Walk up from widget to see if we're an ancestor
     my $w = $widget;
+    my int $hops = 0;
     while $w.defined {
         return True if $w === $!content;
         return True if $w.parent.defined && $w.parent === self;
-        $w = $w.parent;
+        $w = next-ancestor($w, $hops);
+        $hops = $hops + 1;
     }
     False;
 }

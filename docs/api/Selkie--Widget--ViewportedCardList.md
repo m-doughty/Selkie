@@ -41,6 +41,47 @@ Like [Selkie::Widget::CardList](Selkie--Widget--CardList.md), each item is an ar
 
 `bottom-anchor` aligns the last item to the bottom of the viewport when total content is shorter than the pane (chat-history semantics — short transcripts hug the input row, long ones scroll). `follow- bottom` keeps the bottom row visible as content grows or new cards are added (streaming text, log tails). The follow latch is maintained exclusively by user-driven scroll calls; mid-frame content-shape changes (`set-item-height` from a streaming token, `add-item` for a new message) clamp without disturbing it, so a growing or appended message stays visible without yanking the viewport away from a user who has scrolled up to read history.
 
+Item shape
+----------
+
+Each item is registered through `add-item`:
+
+  * `$widget` (positional) — the renderable widget inside the card (what the user sees), and the receiver for the optional hooks below
+
+  * `:root` — the outermost container for the card (usually a Border wrapping the inner widget). This is the widget that gets a plane, gets positioned in content space, and gets parked when it leaves the viewport
+
+  * `:height` — the card's logical height in content rows
+
+  * `:border` — optional Border, driven per render for the selection highlight
+
+  * `:min-display-height` — smallest visible slice, in viewport rows, at which a partial render of this card is still meaningful. A card clipped by the top or bottom viewport edge to fewer rows than this is parked rather than drawn as a sliver, leaving its band of the viewport empty. Defaults to `1` (any positive sliver renders — the pre-existing behaviour). The threshold is capped by the card's own height, so a card shorter than its declared minimum still renders in full, and by the viewport height, so a card tall enough to cover the whole pane is never parked out from under the user
+
+Card hooks
+----------
+
+Cards can opt into per-frame notifications by implementing methods on the `$widget` passed to `add-item`. All of them are duck-typed — implement none, any, or all:
+
+  * `set-clipped(:$top, :$bottom)` — called every frame the card is visible, with whether it is cut off at the top or bottom viewport edge. Typical use: hide a header row that would otherwise be sliced in half
+
+  * `prepare-visible()` — called every frame the card is visible, immediately before its render. The place to fault in content that only matters on screen (decode an image, hydrate a body)
+
+  * `set-selected(Bool)` — called when the card's selected state changes, and again on the first frame after the card re-enters the viewport. This is the selection affordance for cards registered **without** a `:border` — a borderless card has no other way to show that it is the selected one. Probed once per card at `add-item` time, so implementing it costs no per-frame method resolution:
+
+```raku
+class SelectableCard does Selkie::Widget {
+    has Bool $!selected = False;
+    method set-selected(Bool $on) {
+        return if $on == $!selected;
+        $!selected = $on;
+        self.set-style($on ?? $selected-style !! $normal-style);
+        self.mark-dirty;
+    }
+    method render() { ... }
+}
+```
+
+  * `render-viewport-crop(...)` — lets a widget (in practice [Selkie::Widget::Image](Selkie--Widget--Image.md)) paint itself scroll-cropped instead of being cell-copied out of its plane. The hook also receives an empty slice (`rows == 0` or `cols == 0`) when the widget itself leaves the viewport while an ancestor card remains visible; crop implementations must treat that as a request to clear any out-of-band render state they still own
+
 ### sub warn-copy-shim-unavailable
 
 ```raku
@@ -85,6 +126,20 @@ method follow-active() returns Bool
 
 Read-only view of the persistent tail-follow latch. True when `follow-bottom` is enabled and the user is at (or has been clamped to) `max-offset`. Always True when `follow-bottom` is False — the flag is simply unused. Useful for surfacing a "follow-mode" indicator in the UI and for tests that want to verify follow transitions without driving a full render.
 
+### method add-item
+
+```raku
+method add-item(
+    $widget,
+    :$root!,
+    :$height!,
+    :$border,
+    Int :$min-display-height where { ... } = 1
+) returns Mu
+```
+
+Append a card. `$widget` (positional) — the renderable inside the card, and the widget the optional duck-typed hooks are called on. `:root` — the outermost container for the card (usually the Border); this is what gets a plane, gets positioned in content space, and gets parked. `:height` — the card's logical height in content rows. `:border` — optional. When given, its `set-has-focus` is driven per render so the selected card highlights regardless of where keyboard focus actually lives. `:min-display-height` — the smallest visible slice, in viewport rows, at which a partial render of this card still reads as a card. A card clipped by the top or bottom viewport edge to fewer rows than this is parked instead of drawn as a sliver. Defaults to 1 — any positive sliver renders, the pre-existing behaviour. `$widget` may also implement any of the duck-typed per-frame hooks — `set-clipped(:$top, :$bottom)`, `prepare-visible()`, `set-selected(Bool)`, `render-viewport-crop(...)`. See the "Card hooks" section of this module's documentation for what each one is called with and when. `set-selected` is probed here, once per card, rather than per frame.
+
 ### method set-item-height
 
 ```raku
@@ -112,7 +167,48 @@ Set the scroll offset to `$row` (clamped to `max-offset`). All user-driven scrol
 method render() returns Mu
 ```
 
-Two-phase render. Phase 1 walks visible items, positions and sizes their planes inside the backing plane, and renders each card whose subtree changed since the previous frame (or every card if `$!layout-dirty` — scroll, height, add/remove). Phase 2 merges the rendered card planes onto `self.plane`: =item * Layout-dirty path: erase `self.plane` once and re-merge every visible card. Card positions in `self.plane` have shifted, so cells from the previous frame are stale everywhere. =item * Content-dirty-only path: leave `self.plane` alone except for the dirty cards' regions. Erase each dirty card's slice via `ncplane_erase_region`, then merge that card. Other cards' cells are still in the right place from last frame and survive untouched. This is the hot path during ComfyUI image-gen progress and during streaming text tokens that don't grow the wrap row count. The merge primitive itself is `!copy-cells` — see that method's notes on why the obvious-looking `ncplane_mergedown` swap is wrong here (mergedown composites at absolute pile coordinates, not at the scroll-translated dst we need). The layout/content split above is what saves work in the common streaming + progress cases.
+Two-phase render. Phase 1 walks the items that intersect the viewport, positions and sizes their planes in the backing plane's content coordinate space, fires the per-card hooks (`set-selected`, `set-clipped`, `prepare-visible`), and renders each card whose subtree changed since the previous frame (or every card if `$!layout-dirty` — scroll, height, add/remove). Cards that fall outside the viewport, and cards whose visible slice is under their `min-display-height`, are parked instead. Phase 2 merges the rendered card planes onto `self.plane`, by one of two paths. The layout-dirty path erases `self.plane` once and re-merges every visible card. Card positions in `self.plane` have shifted, so cells from the previous frame are stale everywhere. The content-dirty-only path leaves `self.plane` alone except for the dirty cards' regions: erase each dirty card's slice via `ncplane_erase_region`, then merge that card. Other cards' cells are still in the right place from last frame and survive untouched. This is the hot path during image-generation progress updates and during streaming text tokens that don't grow the wrap row count. The merge primitive itself is `!copy-cells` — see that method's notes on why the obvious-looking `ncplane_mergedown` swap is wrong here (mergedown composites at absolute pile coordinates, not at the scroll-translated dst we need). The layout/content split above is what saves work in the common streaming + progress cases.
+
+### method min-display-threshold
+
+```raku
+method min-display-threshold(
+    $min-display-height,
+    Int $h where { ... },
+    Int $vh where { ... }
+) returns Int
+```
+
+Smallest visible slice (in viewport rows) at which a card is worth drawing, given its declared `min-display-height`. Below it the render walk parks the card instead of drawing a sliver — an avatar-plus-body chat card clipped to two rows reads as garbage merged into its neighbour, not as "the bottom of a message". Capped twice, and both caps matter. By the card's own `$h`: a card whose full height is already under its declared minimum (a 5-row card asking for 7) would otherwise never render at all. And by the viewport height `$vh`: a card taller than the pane can cover the whole viewport and still be "clipped", so without this cap a min-display-height above the pane height would blank the list entirely. The default `min-display-height` of 1 collapses the threshold to 1 (or 0 for a zero-height card), which is exactly the pre-existing "any positive sliver renders" behaviour.
+
+### method park-card
+
+```raku
+method park-card(
+    Int $idx
+) returns Nil
+```
+
+Park the card at `$idx` off-screen and forget the selected state last pushed into its widget. Clearing the cache is what makes the duck-typed `set-selected` hook re-fire when the card scrolls back into view: selection can move any number of times while a card is parked, and a parked widget never sees those frames.
+
+### method apply-selected-state
+
+```raku
+method apply-selected-state(
+    Int $idx,
+    Bool $selected
+) returns Nil
+```
+
+Push selection state into a card's widget via the optional `set-selected(Bool)` hook, if the widget declared one at `add-item` time. Fires only on a change (including the first frame a card is visible), so a widget can treat it as an edge trigger and rebuild styling there.
+
+### method ensure-backing-plane
+
+```raku
+method ensure-backing-plane() returns Mu
+```
+
+Ensure the backing plane exists, sits at the viewport origin, and is below `self.plane` in the pile. The backing plane is a **1×1 coordinate anchor**, not a content-sized framebuffer. Card planes are created as its children at content coordinates (`y = $cum-y`), which notcurses stores as `parent.abs + y` — no clamping, no clipping to the parent's rectangle (the same property that makes `park` work: a child at y=10,000 inside a 20-row parent is simply off-screen, not truncated). Everything downstream of that only ever reads the backing plane's **origin**: `!merge-widget-plane` subtracts `ncplane_abs_y/x($!backing-plane)` to recover a card's content- space position. Its own cells are never written — cards render into their own planes and `!copy-cells` copies from those planes straight onto `self.plane`. Sizing it to the content was therefore pure cost, and O(content) at that: a long transcript (11,600 rows × 92 columns) allocated a ~17MB nccell framebuffer that nothing painted into, and the per-frame `ncplane_erase` memset all of it every time layout went dirty — which is every scroll keystroke, every `add-item`, every `set-item-height`, every resize. At 1×1 both the allocation and the erase disappear and per-frame cost is O(viewport).
 
 ### method copy-cells
 
@@ -128,7 +224,7 @@ method copy-cells(
 ) returns Mu
 ```
 
-One-call batched copy of a `$rows × $cols` rectangle from `$src` at (src-y, src-x) onto `self.plane` at (dst-y, dst-x). Substitutes the source plane's base cell into empty cells so Border interiors carry the theme background through the copy (matches notcurses's own `ncplane_at_yx` behaviour). Fast path: `libnotcurses_native_shim`'s `notcurses_native_copy_cells` — one C call per invocation instead of 5+ NativeCall trips per cell. For a typical 30×100 widget plane that's a 15,000× reduction in boundary crossings. Fallback path (`!copy-cells-raku`): the original per-cell Raku loop, used when the shim isn't loadable (no C toolchain AND no prebuilt-bundled shim — see Notcurses::Native's Build.rakumod). Functionally identical, just slower; the latch flips once per process so we don't retry on every render. Other primitives considered and rejected: =item `ncplane_mergedown` — composites at absolute pile coordinates (validates the slice args but doesn't actually use them; see `src/lib/render.c` in notcurses), not at the scroll-translated dst we need. Cards' planes live at backing-plane positions, so mergedown paints them there. Wrong for our usage. =item `ncplane_contents` — bulk-reads cell glyphs but discards styles/colors. Lossy.
+One-call batched copy of a `$rows × $cols` rectangle from `$src` at (src-y, src-x) onto `self.plane` at (dst-y, dst-x). Substitutes the source plane's base cell into empty cells so Border interiors carry the theme background through the copy (matches notcurses's own `ncplane_at_yx` behaviour). Fast path: `libnotcurses_native_shim`'s `notcurses_native_copy_cells` — one C call per invocation instead of 5+ NativeCall trips per cell. For a typical 30×100 widget plane that's a 15,000× reduction in boundary crossings. Fallback path (`!copy-cells-raku`): the original per-cell Raku loop, used when the shim isn't loadable (no C toolchain AND no prebuilt-bundled shim — see Notcurses::Native's Build.rakumod). Functionally identical, just slower; the latch flips once per process so we don't retry on every render. Other primitives considered and rejected. `ncplane_mergedown` composites at absolute pile coordinates (it validates the slice args but doesn't actually use them; see `src/lib/render.c` in notcurses), not at the scroll-translated dst we need — cards' planes live at content-space positions under the backing plane, so mergedown paints them there. Wrong for our usage. `ncplane_contents` bulk-reads cell glyphs but discards styles/colors. Lossy.
 
 ### method copy-cells-raku
 

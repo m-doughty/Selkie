@@ -188,8 +188,19 @@ method !close-modal(--> Nil) {
 
     self!mark-all-images-dirty;
 
+    # The saved pre-modal focus has to be re-validated, not just
+    # re-attached: a modal can be open across any amount of app
+    # activity, and the region behind it may have been disabled while
+    # it was up (a pane collapsing, a form section switching off).
+    # Restoring focus into a disabled subtree would hand the keyboard
+    # straight back to a widget the user cannot see — so an ineligible
+    # target falls through to first-focusable exactly as a detached one
+    # does. `focus` would refuse an ineligible target anyway, which
+    # would leave focus on the modal we just destroyed.
     my $root = self!focus-root;
-    if $restore.defined && self.widget-attached($restore, $root) {
+    if $restore.defined && self.focus-eligible($restore)
+        && self.widget-attached($restore, $root)
+    {
         self.focus($restore);
     } else {
         self.focus(self!first-focusable);

@@ -19,6 +19,12 @@ class StubWidget does Selkie::Widget {
     }
 }
 
+class SelectableStubWidget does Selkie::Widget {
+    has @.selected-calls;
+    method render() { self.clear-dirty }
+    method set-selected(Bool $on) { @!selected-calls.push($on) }
+}
+
 sub add-stub($list, Int :$height = 5) {
     my $widget = StubWidget.new;
     my $root = Selkie::Layout::VBox.new(sizing => Sizing.fixed($height));
@@ -26,7 +32,7 @@ sub add-stub($list, Int :$height = 5) {
     $widget;
 }
 
-plan 18;
+plan 19;
 
 subtest "construction defaults" => {
     plan 5;
@@ -260,6 +266,32 @@ subtest "set-item-height with same value is a no-op" => {
     $list.set-item-height(0, 6);                # actually different
     ok $list.is-dirty,
         "different-value set-item-height re-marks dirty";
+};
+
+# Registration-side half of min-display-height and the set-selected
+# hook. What they actually do to the layout needs a plane, so the
+# behaviour lives in t/110-viewported-card-list-render.rakutest; this
+# is the "registering a card with them changes nothing else" guard.
+subtest "add-item accepts :min-display-height and hook-bearing widgets" => {
+    plan 4;
+    my $list = Selkie::Widget::ViewportedCardList.new;
+    $list.resize(10, 40);
+
+    my $plain = StubWidget.new;
+    lives-ok {
+        $list.add-item($plain, root => Selkie::Layout::VBox.new(sizing => Sizing.fixed(4)),
+                       height => 4)
+    }, "default min-display-height accepted";
+
+    my $selectable = SelectableStubWidget.new;
+    lives-ok {
+        $list.add-item($selectable, root => Selkie::Layout::VBox.new(sizing => Sizing.fixed(8)),
+                       height => 8, min-display-height => 7)
+    }, "explicit min-display-height accepted";
+
+    is $list.count, 2, "both cards registered";
+    is $list.content-height, 12,
+        "min-display-height does not affect content height accounting";
 };
 
 subtest "scroll-to with same offset is a no-op" => {

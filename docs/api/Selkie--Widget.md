@@ -176,6 +176,8 @@ $save.set-disabled(False);    # back to full colour, back in the cycle
 
 `disabled` is a separate axis from `focusable` on purpose. `focusable` describes the widget (a Button is focusable, a Text isn't) and is fixed for its lifetime; `disabled` is transient state layered on top. Flipping `focusable` to disable something would lose the original value, and the widget could come back wrong.
 
+Disabling is inherited by the whole subtree, on the focus paths as much as visually: a widget is focusable only while **it and every one of its ancestors** is enabled, and disabling a container evicts focus from inside it on the next frame. See "Focus eligibility" in [Selkie::App](Selkie--App.md) for the exact contract.
+
 Greying happens as a post-pass: the framework's render entry points (container children, `Border` / `Modal` content, the render loop's root and top-most modal, and `Selkie::Test::Snapshot`) call `apply-disabled-effect` on a widget that just rendered and is disabled. Nothing per-widget opts in, and an app with nothing disabled pays one boolean test per rendered widget.
 
 ### What greying does not reach
@@ -347,6 +349,8 @@ method render() {
 
 Subscriptions are released for you on the usual teardown routes: `destroy` unsubscribes the widget (from `!destroy-plane`, the universal chokepoint), and `Selkie::Container.remove` / `.clear` unsubscribe the removed child's whole subtree first. If you tear a subtree down some other way — you built it yourself and are about to drop it, or you are a container-like widget with your own destroy route — call `unsubscribe-subtree` on its root before destroying, and subscriptions cannot outlive the planes they would render into.
 
+The same chokepoint sets the `is-destroyed` latch and announces the teardown to [Selkie::Tree](Selkie--Tree.md)'s widget-destroyed observer, which is how `Selkie::App` drops any mouse capture held by a widget that has just gone away. If you cache widget references across frames in your own code, `is-destroyed` is the test to make before using one.
+
 SEE ALSO
 ========
 
@@ -373,6 +377,10 @@ The containing widget, set by the parent layout when this widget is added to it.
 ### has Bool $!parked
 
 Park latch, maintained by `reposition` / `init-plane` / `adopt-plane`: True from the moment the widget is moved to `park-y` or beyond, False again as soon as anything moves it back into the parent's coordinate space. **Not** a second source of truth for position — it's a cheap restatement of "`$!y` is at or past the park line" so tree walks can skip whole off-screen subtrees without re-deriving that per node. Note that `abs-y` deliberately does **not** track parking: parking is a plane move, and the layout pass that would refresh `abs-y` is exactly the pass a parked widget doesn't get. That asymmetry is why a parked card keeps stale on-screen `abs-y` coordinates, and why a rect walk that trusts them alone dirties widgets that own no cells. See `is-parked`.
+
+### has Bool $!destroyed
+
+Teardown latch, set the moment this widget's plane is destroyed and cleared again if it is ever re-planted (`init-plane` / `adopt-plane`). See `is-destroyed`: it is what lets app-level bookkeeping that holds widget references — mouse capture, most obviously — tell "torn down" apart from "not mounted yet", which a plane test alone cannot do.
 
 ### has Selkie::Sizing::Sizing $.sizing
 
@@ -485,6 +493,14 @@ method is-parked() returns Bool
 ```
 
 True when this widget has been moved to (or past) `park-y` and nothing has moved it back — i.e. `park` was called and no subsequent `reposition` / `init-plane` / `adopt-plane` re-placed it. Because notcurses carries bound child planes along with their parent, a parked widget's **entire subtree** is off-screen regardless of each descendant's own latch, so this is a sound prune point for tree walks that only care about on-screen widgets (see `Selkie::Tree`'s `mark-widgets-in-rect-dirty`). One deliberate exception: [Selkie::Widget::Image](Selkie--Widget--Image.md) overrides `park` to tear its sprixel down and **not** move its own plane (its ancestors' cascade carries it), so an Image's own latch stays clear while parked. That costs nothing — an Image is a leaf, and the ancestor that did move is where the prune happens. Do not use it as a visibility test in a renderer: a widget can be unparked and still be clipped away by an ancestor. For that question use `effective-bounds` (or, for sprixels, live notcurses geometry — see [Selkie::Widget::Image](Selkie--Widget--Image.md)).
+
+### method is-destroyed
+
+```raku
+method is-destroyed() returns Bool
+```
+
+True once this widget has been destroyed — its plane torn down by `destroy` (directly, via `Selkie::Container.remove` / `.clear`, or through a parent's destroy cascade) — and not re-planted since. A destroyed widget is a dead reference: its plane is gone, its store subscriptions are cancelled, and rendering into it or routing events at it is a bug. Anything that caches widget references across frames (the framework's own mouse-capture table does) should check this before using one. Deliberately not the same test as "has no plane". A widget that has never been mounted also has no plane, and it is perfectly usable — a layout will plant one on the next pass. This latch says the widget **had** a life and it is over. `init-plane` / `adopt-plane` clear it, so a widget deliberately re-planted after teardown is live again.
 
 ### method effective-bounds
 

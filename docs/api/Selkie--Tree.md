@@ -20,6 +20,17 @@ mark-widgets-in-rect-dirty(
 # The active modal (or Nil), used by widgets that need to skip
 # rendering when occluded.
 my $modal = current-active-modal;
+
+# Every walk up a parent chain takes its hops through next-ancestor,
+# which turns a cyclic tree into a loud death instead of a frozen
+# render thread.
+my $node = $some-widget;
+my int $hops = 0;
+while $node.defined {
+    last if $node === $wanted;
+    $node = next-ancestor($node, $hops);
+    $hops = $hops + 1;
+}
 ```
 
 DESCRIPTION
@@ -29,7 +40,39 @@ A small set of free subs that bridge between a widget and the wider tree it live
 
 This pattern keeps widgets like [Selkie::Widget::Image](Selkie--Widget--Image.md) from needing a circular import on Selkie::App while still letting them participate in app-level coordination (cell cleanup after sprixel destroy, modal occlusion checks, etc.).
 
+`next-ancestor` is the other half of that job: the single hop primitive every parent-chain walk in Selkie goes through. It is a guard, not a convenience — see "Cycle-safe parent walks" below.
+
 `mark-widgets-in-rect-dirty` walks whole trees, so it is written to stay cheap on the trees it actually meets: it prunes any subtree whose root is parked (see `Selkie::Widget.is-parked` — notcurses carries bound child planes with their parent, so a parked subtree owns no on-screen cells), and it duck-types `children` / `content` through `nqp::can`. Both details matter for correctness as much as speed; see the sub's own documentation.
+
+Cycle-safe parent walks
+-----------------------
+
+A widget tree is a tree by convention, not by construction: `parent` is a plain writable attribute that layouts set when they adopt a child. One mis-ordered reparent — a container adopting a widget that is already one of its own ancestors — turns every `while $node.defined { $node = $node.parent }` loop into an infinite spin. Several of those loops run on the frame path (focus validation, dirty propagation, event bubbling), so the symptom is the worst shape a TUI failure can take: the screen freezes, every key is dead, nothing crashes, and there is no stack to look at.
+
+`next-ancestor` is the hop primitive that makes that impossible. Take each step through it, passing the number of hops taken so far, and a cyclic chain dies at `PARENT-CHAIN-LIMIT` hops with an `X::Selkie::WidgetCycle` naming the widgets in the loop:
+
+```raku
+my $node = $widget;
+my int $hops = 0;
+while $node.defined {
+    return True if $node === $root;
+    $node = next-ancestor($node, $hops);
+    $hops = $hops + 1;
+}
+```
+
+[X::Selkie::WidgetCycle](X::Selkie::WidgetCycle) is a compunit of its own, so `CATCH { when X::Selkie::WidgetCycle { … } }` names it exactly as written.
+
+The limit is deliberately far above any real nesting depth (a deep production layout is tens of widgets, not hundreds), so tripping it is never a false positive and always an upstream bug. It fails loudly on purpose: a silently truncated walk would leave focus, dirty marking and event routing quietly wrong for the rest of the session.
+
+The guard costs one integer comparison per hop and allocates nothing — the walks it protects run per frame.
+
+Widget teardown notifications
+-----------------------------
+
+`Selkie::Widget`'s plane-destroy chokepoint calls `notify-widget-destroyed`, so app-level bookkeeping that holds widget references (mouse capture, for one) can drop them instead of routing later events into a torn-down widget. `Selkie::App` installs the observer at init through `set-widget-destroyed-observer`.
+
+The observer runs on whatever thread destroyed the widget — including the GC finalizer thread, since `Widget.DESTROY` routes to `destroy`. Observers must therefore be thread-safe and must not touch app data structures the render thread owns; the supported shape is to set an atomic flag and let the render thread do the actual pruning.
 
 ### sub set-tree-roots-provider
 
@@ -66,6 +109,37 @@ sub current-active-modal() returns Mu
 ```
 
 The topmost open modal widget, or Nil if no modal is open.
+
+### sub set-widget-destroyed-observer
+
+```raku
+sub set-widget-destroyed-observer(
+    &p
+) returns Nil
+```
+
+Set the widget-destroyed observer — a closure called with each widget as its plane is destroyed. `Selkie::App` calls this on init. The observer may run on the GC finalizer thread; keep it thread-safe and allocation-light.
+
+### sub notify-widget-destroyed
+
+```raku
+sub notify-widget-destroyed(
+    Mu $widget
+) returns Nil
+```
+
+Notify the registered observer that `$widget` is being destroyed. Called by `Selkie::Widget`; apps don't call this directly. Never lets an observer failure escape into a teardown path: a destroy that throws would abandon the rest of the widget's cleanup (and, from a finalizer, take down the GC thread's work item).
+
+### sub next-ancestor
+
+```raku
+sub next-ancestor(
+    Mu $node,
+    int $hops
+) returns Mu
+```
+
+One hop up a parent chain, with the cycle guard applied. `$hops` is the number of hops already taken on this walk; pass 0 on the first call and increment from there. Returns `$node.parent` — the walk's own `.defined` test is what ends it at the root. Throws `X::Selkie::WidgetCycle` once a single walk has taken `PARENT-CHAIN-LIMIT` hops. See the "Cycle-safe parent walks" section above for why this fails loudly rather than truncating.
 
 ### sub widget-occluded-by-active-modal
 

@@ -42,12 +42,32 @@ use Selkie::App::Internal::HitTest;
 use Selkie::App::Internal::TerminalReport;
 use Selkie::Event;
 use Selkie::Widget;
+use Selkie::Tree;
 
 has @!global-keybinds;
 
 # Drag capture: when a button is pressed on widget X, subsequent motion/release
 # for that button keep routing to X.
+#
+# Entries are dropped on release — but a release is not guaranteed to
+# arrive (a terminal can lose it to a focus change, a screen swap, an
+# app that tears the pressed widget down from its own press handler),
+# and a leaked entry is not merely untidy: every later NCKEY_MOTION
+# routes to `%!mouse-capture.values[0]`, so the leak silently redirects
+# motion at a widget that may no longer exist. Two guards keep that
+# from happening — `!prune-mouse-capture`, driven by the
+# widget-destroyed observer below, and the routability test every
+# capture read goes through.
 has %!mouse-capture;
+
+# Set (from any thread, including the GC finalizer thread that runs
+# Widget.DESTROY) when a widget is destroyed anywhere in the process.
+# The render thread reads and clears it before it next touches
+# %!mouse-capture. An atomic flag rather than a direct delete on
+# purpose: %!mouse-capture belongs to the render thread, and a Raku
+# Hash mutated concurrently from a finalizer is a corruption bug, not
+# a tidy one.
+has atomicint $!mouse-capture-stale = 0;
 
 # button => { abs-y, abs-x, time, count }
 has %!last-click;
@@ -321,9 +341,11 @@ method !dispatch-event(Selkie::Event $ev --> Nil) {
         my $focused = self.focused;
         if $focused.defined {
             my $widget = $focused;
+            my int $hops = 0;
             while $widget.defined && $widget !=== $top {
                 return if $widget.handle-event($ev);
-                $widget = $widget.parent;
+                $widget = next-ancestor($widget, $hops);
+                $hops = $hops + 1;
             }
         }
         return if $top.handle-event($ev);
@@ -334,10 +356,68 @@ method !dispatch-event(Selkie::Event $ev --> Nil) {
     self!bubble-event($ev);
 }
 
+#|( Called (indirectly, through C<Selkie::Tree>'s widget-destroyed
+    observer) whenever any widget in the process is destroyed. Runs on
+    the destroying thread — possibly the GC finalizer thread — so it
+    does nothing but raise a flag; C<!prune-mouse-capture> does the
+    work on the render thread. )
+method !note-widget-destroyed(Mu $ --> Nil) {
+    $!mouse-capture-stale ⚛= 1;
+    Nil;
+}
+
+#|( True when a captured widget can still be delivered to: it exists,
+    it has not been torn down, and it is still attached to the surface
+    that owns input. The attachment test is what catches a widget whose
+    screen was swapped out from under a held button; C<is-destroyed>
+    catches the case attachment cannot, since
+    C<Selkie::Container.remove> destroys a child without clearing its
+    C<parent>, leaving a dead widget that still walks up to the root. )
+method !capture-routable(Mu $w --> Bool) {
+    return False without $w;
+    return False if $w.is-destroyed;
+    my $modal = self!active-modal;
+    my $root = $modal.defined ?? $modal !! self.root;
+    return False without $root;
+    self.widget-attached($w, $root);
+}
+
+#|( Drop every capture entry that is no longer routable. Cheap and
+    bounded — the table holds at most one entry per mouse button. The
+    key list is materialised into an Array first: deleting from a Hash
+    while iterating its live C<.keys> Seq is undefined behaviour. )
+method !drop-unroutable-captures(--> Nil) {
+    return unless %!mouse-capture;
+    my @buttons = %!mouse-capture.keys;
+    for @buttons -> $btn {
+        %!mouse-capture{$btn}:delete
+            unless self!capture-routable(%!mouse-capture{$btn});
+    }
+    Nil;
+}
+
+#|( Prune the capture table if — and only if — a widget has been
+    destroyed since the last check, so the common case costs one
+    atomic read. )
+method !prune-mouse-capture(--> Nil) {
+    return unless $!mouse-capture-stale ⚛== 1;
+    $!mouse-capture-stale ⚛= 0;
+    self!drop-unroutable-captures;
+}
+
+# Test/introspection seam: how many buttons currently hold a capture.
+method !mouse-capture-count(--> Int) {
+    %!mouse-capture.elems;
+}
+
 method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     my Int $y = $ev.y;
     my Int $x = $ev.x;
     return if $y < 0 || $x < 0;
+
+    # Anything destroyed since the last mouse event leaves the capture
+    # table stale; clear it out before any routing decision reads it.
+    self!prune-mouse-capture;
 
     # Wheel events are encoded as buttons 4/5 but must not take part
     # in button semantics: suppressing them as "duplicate presses"
@@ -354,10 +434,26 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     my $target;
     my $is-drag-event = $is-button && $ev.input-type == NCTYPE_REPEAT;
     if $is-drag-event {
-        $target = %!mouse-capture{$btn} // self!widget-at($y, $x);
+        my $held = %!mouse-capture{$btn};
+        if $held.defined && !self!capture-routable($held) {
+            %!mouse-capture{$btn}:delete;
+            $held = Nil;
+        }
+        $target = $held // self!widget-at($y, $x);
     } elsif $is-motion {
+        # Motion is never hit-tested — Selkie does not hover-route, so
+        # it goes to whoever holds a capture or nowhere at all.
+        # Validate that holder rather than trusting the table: an entry
+        # can outlive the widget it names (see the note on
+        # %!mouse-capture), and delivering to a destroyed widget hands
+        # an event to a widget whose plane has been freed.
         return unless %!mouse-capture;
-        $target = %!mouse-capture.values[0];
+        my $held = %!mouse-capture.values[0];
+        unless self!capture-routable($held) {
+            self!drop-unroutable-captures;
+            return;
+        }
+        $target = $held;
     } else {
         $target = self!widget-at($y, $x);
     }
@@ -385,17 +481,22 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
     if ($is-button || $is-wheel) && $ev.input-type == NCTYPE_PRESS {
         my $w = $target;
         my $focused = self.focused;
+        my int $hops = 0;
         while $w.defined {
-            # A disabled widget refuses click-to-focus the same way it
-            # refuses Tab. The walk continues up rather than stopping:
-            # clicking a greyed field inside a live form should still
-            # be able to land on an enclosing focusable, and the
-            # disabled widget's own subtree is unreachable regardless.
-            if $w.focusable && !$w.disabled {
+            # A widget in a disabled subtree refuses click-to-focus the
+            # same way it refuses Tab — and "in a disabled subtree"
+            # means the same thing here as everywhere else, so a
+            # control whose own flag is clear but whose pane is
+            # switched off is skipped too. The walk continues up rather
+            # than stopping: clicking a greyed field inside a live form
+            # should still be able to land on an enclosing focusable
+            # (which, above the disabled container, is eligible again).
+            if $w.focusable && self.focus-eligible($w) {
                 self.focus($w) unless $w === $focused;
                 last;
             }
-            $w = $w.parent;
+            $w = next-ancestor($w, $hops);
+            $hops = $hops + 1;
         }
     }
 
@@ -425,9 +526,11 @@ method !dispatch-mouse(Selkie::Event $ev --> Nil) {
 
     my $w = $target;
     my $stop-at = $modal.defined ?? $modal.parent !! Selkie::Widget;
+    my int $bubble-hops = 0;
     while $w.defined && $w !=== $stop-at {
         return if $w.handle-event($delivered);
-        $w = $w.parent;
+        $w = next-ancestor($w, $bubble-hops);
+        $bubble-hops = $bubble-hops + 1;
     }
 }
 
@@ -501,6 +604,7 @@ method !widget-at(Int $y, Int $x --> Selkie::Widget) {
 
 method !bubble-event(Selkie::Event $ev --> Bool) {
     my $widget = self.focused;
+    my int $hops = 0;
     while $widget.defined {
         if $widget.handle-event($ev) {
             note "Selkie input handled at={DateTime.now.Str} id={$ev.id} "
@@ -508,7 +612,8 @@ method !bubble-event(Selkie::Event $ev --> Bool) {
                 if (%*ENV<SELKIE_TERMINAL_DEBUG> // '') eq '1';
             return True;
         }
-        $widget = $widget.parent;
+        $widget = next-ancestor($widget, $hops);
+        $hops = $hops + 1;
     }
 
     self!dispatch-global-keybind($ev);

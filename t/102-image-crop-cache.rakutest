@@ -30,7 +30,7 @@ Two layers of coverage here:
     same way F<t/69-image-clip-only-blit.rakutest> is.
 =end pod
 
-plan 9;
+plan 11;
 
 # --- Pure cache-key coverage (no terminal needed) --------------------
 
@@ -109,9 +109,24 @@ subtest 'plane-address is 0 for an undefined handle' => {
     is plane-address($fake), 0xbeef, 'defined handle yields its address';
 };
 
+subtest 'an empty crop is handled before plane, source, or geometry work' => {
+    plan 3;
+    my $img = Selkie::Widget::Image.new(sizing => Sizing.fixed(1));
+
+    ok $img.is-dirty, 'a fresh source-less Image begins dirty';
+    is $img.render-viewport-crop(
+        parent-plane => NcplaneHandle,
+        dest-y => 0, dest-x => 0,
+        source-row => 0, source-col => 0,
+        rows => 0, cols => 1,
+    ), True, 'zero extent is handled without an own or parent plane';
+    nok $img.is-dirty,
+        'the lifecycle notification clears dirty without loading a source';
+};
+
 # --- Live render-viewport-crop behaviour (needs notcurses) -----------
 
-my $LIVE = 4;   # subtests below this point
+my $LIVE = 5;   # subtests below this point
 
 unless $*ERR.t || %*ENV<NOTCURSES_FORCE>.so {
     skip 'No terminal available', $LIVE;
@@ -227,6 +242,27 @@ subtest 'any geometry change invalidates the cache' => {
     # ...and settles again straight afterwards.
     is destroys-during({ crop($img) for ^5 }), 0,
         'the cache re-arms against the new source';
+    $img.destroy;
+};
+
+subtest 'an empty crop tears down once and positive re-entry re-blits' => {
+    plan 9;
+    my $img = make-image();
+    ok crop($img), 'positive crop renders';
+    ok $img.has-blit-plane, 'positive crop owns a blit-plane';
+
+    is destroys-during({ crop($img, rows => 0) }), 1,
+        'positive to zero rows tears the crop plane down exactly once';
+    nok $img.has-blit-plane, 'zero-row crop leaves no blit-plane';
+    is destroys-during({ crop($img, rows => 0) for ^10 }), 0,
+        'repeated zero-row notifications are idempotent';
+
+    is destroys-during({ crop($img) }), 0,
+        'positive re-entry creates a blit without a redundant teardown';
+    ok $img.has-blit-plane, 'positive re-entry restores the blit-plane';
+    is destroys-during({ crop($img, cols => 0) }), 1,
+        'zero columns use the same one-teardown lifecycle';
+    nok $img.has-blit-plane, 'zero-column crop also leaves no blit-plane';
     $img.destroy;
 };
 

@@ -53,6 +53,63 @@ C<add-item> for a new message) clamp without disturbing it, so a
 growing or appended message stays visible without yanking the
 viewport away from a user who has scrolled up to read history.
 
+=head2 Item shape
+
+Each item is registered through C<add-item>:
+
+=item C<$widget> (positional) — the renderable widget inside the card (what the user sees), and the
+      receiver for the optional hooks below
+=item C<:root> — the outermost container for the card (usually a Border wrapping the inner widget).
+      This is the widget that gets a plane, gets positioned in content space, and gets parked when
+      it leaves the viewport
+=item C<:height> — the card's logical height in content rows
+=item C<:border> — optional Border, driven per render for the selection highlight
+=item C<:min-display-height> — smallest visible slice, in viewport rows, at which a partial render
+      of this card is still meaningful. A card clipped by the top or bottom viewport edge to fewer
+      rows than this is parked rather than drawn as a sliver, leaving its band of the viewport
+      empty. Defaults to C<1> (any positive sliver renders — the pre-existing behaviour). The
+      threshold is capped by the card's own height, so a card shorter than its declared minimum
+      still renders in full, and by the viewport height, so a card tall enough to cover the whole
+      pane is never parked out from under the user
+
+=head2 Card hooks
+
+Cards can opt into per-frame notifications by implementing methods on the
+C<$widget> passed to C<add-item>. All of them are duck-typed — implement
+none, any, or all:
+
+=item C<set-clipped(:$top, :$bottom)> — called every frame the card is visible, with whether it is
+      cut off at the top or bottom viewport edge. Typical use: hide a header row that would
+      otherwise be sliced in half
+=item C<prepare-visible()> — called every frame the card is visible, immediately before its render.
+      The place to fault in content that only matters on screen (decode an image, hydrate a body)
+=item C<set-selected(Bool)> — called when the card's selected state changes, and again on the first
+      frame after the card re-enters the viewport. This is the selection affordance for cards
+      registered B<without> a C<:border> — a borderless card has no other way to show that it is
+      the selected one. Probed once per card at C<add-item> time, so implementing it costs no
+      per-frame method resolution:
+
+=begin code :lang<raku>
+
+class SelectableCard does Selkie::Widget {
+    has Bool $!selected = False;
+    method set-selected(Bool $on) {
+        return if $on == $!selected;
+        $!selected = $on;
+        self.set-style($on ?? $selected-style !! $normal-style);
+        self.mark-dirty;
+    }
+    method render() { ... }
+}
+
+=end code
+
+=item C<render-viewport-crop(...)> — lets a widget (in practice L<Selkie::Widget::Image>) paint
+      itself scroll-cropped instead of being cell-copied out of its plane. The hook also receives
+      an empty slice (C<rows == 0> or C<cols == 0>) when the widget itself leaves the viewport while
+      an ancestor card remains visible; crop implementations must treat that as a request to clear
+      any out-of-band render state they still own
+
 =end pod
 
 use Notcurses::Native;
@@ -232,6 +289,30 @@ method children(--> List) {
     }.List;
 }
 
+#|( Append a card.
+
+    C<$widget> (positional) — the renderable inside the card, and the
+    widget the optional duck-typed hooks are called on. C<:root> — the
+    outermost container for the card (usually the Border); this is what
+    gets a plane, gets positioned in content space, and gets parked.
+    C<:height> — the card's logical height in content rows.
+
+    C<:border> — optional. When given, its C<set-has-focus> is driven
+    per render so the selected card highlights regardless of where
+    keyboard focus actually lives.
+
+    C<:min-display-height> — the smallest visible slice, in viewport
+    rows, at which a partial render of this card still reads as a
+    card. A card clipped by the top or bottom viewport edge to fewer
+    rows than this is parked instead of drawn as a sliver. Defaults to
+    1 — any positive sliver renders, the pre-existing behaviour.
+
+    C<$widget> may also implement any of the duck-typed per-frame
+    hooks — C<set-clipped(:$top, :$bottom)>, C<prepare-visible()>,
+    C<set-selected(Bool)>, C<render-viewport-crop(...)>. See the
+    "Card hooks" section of this module's documentation for what each
+    one is called with and when. C<set-selected> is probed here, once
+    per card, rather than per frame. )
 method add-item($widget, :$root!, :$height!, :$border, UInt :$min-display-height = 1) {
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('vcl.add-item', cat => 'ui',
@@ -242,10 +323,18 @@ method add-item($widget, :$root!, :$height!, :$border, UInt :$min-display-height
     $border.parent = self if $border.defined && !$border.parent.defined;
     $root.set-store(self.store) if self.store && $root.can('set-store');
     my UInt $h = ($height max 0).UInt;
-    @!items.push({ :$widget, :$root, height => $h, :$border, :$min-display-height });
+    # Method resolution for the optional selection hook happens once
+    # per card, not once per card per frame: a transcript re-probing
+    # every visible card on every streamed token is pure overhead when
+    # the answer can't change for a given widget.
+    @!items.push({
+        :$widget, :$root, height => $h, :$border, :$min-display-height,
+        can-set-selected => ?($widget.can('set-selected')),
+        selected-state   => Bool,
+    });
     $!content-height += $h;
     @!height-prefix.push($!content-height);
-    $!layout-dirty = True;       # new card → backing-plane grows + new region
+    $!layout-dirty = True;       # new card → new region in the content space
     self.mark-dirty;
     $span.finish(count => @!items.elems,
         content_height => $!content-height) with $span;
@@ -460,24 +549,26 @@ method destroy() {
     self!destroy-plane;
 }
 
-#|( Two-phase render. Phase 1 walks visible items, positions and
-    sizes their planes inside the backing plane, and renders each
-    card whose subtree changed since the previous frame (or every
-    card if C<$!layout-dirty> — scroll, height, add/remove). Phase
-    2 merges the rendered card planes onto C<self.plane>:
+#|( Two-phase render. Phase 1 walks the items that intersect the
+    viewport, positions and sizes their planes in the backing plane's
+    content coordinate space, fires the per-card hooks
+    (C<set-selected>, C<set-clipped>, C<prepare-visible>), and renders
+    each card whose subtree changed since the previous frame (or every
+    card if C<$!layout-dirty> — scroll, height, add/remove). Cards that
+    fall outside the viewport, and cards whose visible slice is under
+    their C<min-display-height>, are parked instead. Phase 2 merges the
+    rendered card planes onto C<self.plane>, by one of two paths.
 
-    =item *  Layout-dirty path: erase C<self.plane> once and
-       re-merge every visible card. Card positions in C<self.plane>
-       have shifted, so cells from the previous frame are stale
-       everywhere.
+    The layout-dirty path erases C<self.plane> once and re-merges every
+    visible card. Card positions in C<self.plane> have shifted, so cells
+    from the previous frame are stale everywhere.
 
-    =item *  Content-dirty-only path: leave C<self.plane> alone
-       except for the dirty cards' regions. Erase each dirty
-       card's slice via C<ncplane_erase_region>, then merge that
-       card. Other cards' cells are still in the right place from
-       last frame and survive untouched. This is the hot path
-       during ComfyUI image-gen progress and during streaming
-       text tokens that don't grow the wrap row count.
+    The content-dirty-only path leaves C<self.plane> alone except for
+    the dirty cards' regions: erase each dirty card's slice via
+    C<ncplane_erase_region>, then merge that card. Other cards' cells
+    are still in the right place from last frame and survive untouched.
+    This is the hot path during image-generation progress updates and
+    during streaming text tokens that don't grow the wrap row count.
 
     The merge primitive itself is C<!copy-cells> — see that
     method's notes on why the obvious-looking C<ncplane_mergedown>
@@ -536,11 +627,9 @@ method render() {
         $!follow-active = True if $!scroll-offset >= $max;
     }
 
-    self!ensure-backing-plane($!content-height max 1, $content-w);
-    # Backing plane content is always re-painted by visible cards'
-    # renders; erase only when layout shifted so old card content
-    # at moved positions doesn't bleed into new layout.
-    ncplane_erase($!backing-plane) if $!layout-dirty;
+    # A 1×1 coordinate anchor — never painted into, never erased, and
+    # deliberately not grown to the content. See !ensure-backing-plane.
+    self!ensure-backing-plane;
 
     my Bool $show-bar = $!show-scrollbar && $!content-height > $vh;
     my @visible;
@@ -554,21 +643,31 @@ method render() {
         my %item = @!items[$i];
         my UInt $h = %item<height>.UInt;
         my UInt $end = $cum-y + $h;
-        my Bool $visible = $end > $!scroll-offset && $cum-y < $!scroll-offset + $vh;
+        # Rows of this card that land inside the viewport. Zero (or
+        # negative, for a card entirely above the offset) means not
+        # visible at all; a positive count below the card's display
+        # threshold means "visible, but only as a sliver" — parked
+        # rather than drawn. See !min-display-threshold.
+        my Int $slice = ($end min $visible-bottom).Int
+                        - ($cum-y max $!scroll-offset).Int;
+        my Bool $visible = $slice > 0
+            && $slice >= self!min-display-threshold(%item<min-display-height>, $h, $vh);
 
         if !$visible {
-            %item<root>.park if %item<root>.plane;
+            self!park-card($i);
             $cum-y = $end;
             next;
         }
         %new-visible{$i} = True;
 
+        my Bool $card-selected = $i == $!selected;
         my $border = %item<border>;
         if $border {
-            $border.set-has-focus($i == $!selected);
+            $border.set-has-focus($card-selected);
             $border.hide-top-border = False;
             $border.hide-bottom-border = False;
         }
+        self!apply-selected-state($i, $card-selected);
 
         my $widget = %item<widget>;
         if $widget.can('set-clipped') {
@@ -629,8 +728,7 @@ method render() {
         my Int $i = $key.Int;
         next if %new-visible{$i};
         next unless $i >= 0 && $i < @!items.elems;
-        my $root = @!items[$i]<root>;
-        $root.park if $root.defined && $root.plane;
+        self!park-card($i);
     }
     %!visible-indices = %new-visible;
 
@@ -726,13 +824,84 @@ method !content-width(--> UInt) {
     $!show-scrollbar ?? (self.cols - 1) max 0 !! self.cols;
 }
 
-method !ensure-backing-plane(UInt $rows, UInt $cols) {
+#|( Smallest visible slice (in viewport rows) at which a card is worth
+    drawing, given its declared C<min-display-height>. Below it the
+    render walk parks the card instead of drawing a sliver — an
+    avatar-plus-body chat card clipped to two rows reads as garbage
+    merged into its neighbour, not as "the bottom of a message".
+
+    Capped twice, and both caps matter. By the card's own C<$h>: a card
+    whose full height is already under its declared minimum (a 5-row
+    card asking for 7) would otherwise never render at all. And by the
+    viewport height C<$vh>: a card taller than the pane can cover the
+    whole viewport and still be "clipped", so without this cap a
+    min-display-height above the pane height would blank the list
+    entirely.
+
+    The default C<min-display-height> of 1 collapses the threshold to
+    1 (or 0 for a zero-height card), which is exactly the pre-existing
+    "any positive sliver renders" behaviour. )
+method !min-display-threshold($min-display-height, UInt $h, UInt $vh --> Int) {
+    my Int $min-h = ($min-display-height // 1).Int;
+    $min-h min $h.Int min $vh.Int;
+}
+
+#|( Park the card at C<$idx> off-screen and forget the selected state
+    last pushed into its widget. Clearing the cache is what makes the
+    duck-typed C<set-selected> hook re-fire when the card scrolls back
+    into view: selection can move any number of times while a card is
+    parked, and a parked widget never sees those frames. )
+method !park-card(Int $idx --> Nil) {
+    my $root = @!items[$idx]<root>;
+    $root.park if $root.defined && $root.plane;
+    @!items[$idx]<selected-state> = Bool;
+}
+
+#|( Push selection state into a card's widget via the optional
+    C<set-selected(Bool)> hook, if the widget declared one at
+    C<add-item> time. Fires only on a change (including the first
+    frame a card is visible), so a widget can treat it as an edge
+    trigger and rebuild styling there. )
+method !apply-selected-state(Int $idx, Bool $selected --> Nil) {
+    return unless @!items[$idx]<can-set-selected>;
+    my $prev = @!items[$idx]<selected-state>;
+    return if $prev.defined && $prev === $selected;
+    @!items[$idx]<widget>.set-selected($selected);
+    @!items[$idx]<selected-state> = $selected;
+}
+
+#|( Ensure the backing plane exists, sits at the viewport origin, and
+    is below C<self.plane> in the pile.
+
+    The backing plane is a B<1×1 coordinate anchor>, not a content-sized
+    framebuffer. Card planes are created as its children at content
+    coordinates (C<y = $cum-y>), which notcurses stores as
+    C<parent.abs + y> — no clamping, no clipping to the parent's
+    rectangle (the same property that makes C<park> work: a child at
+    y=10,000 inside a 20-row parent is simply off-screen, not
+    truncated). Everything downstream of that only ever reads the
+    backing plane's B<origin>: C<!merge-widget-plane> subtracts
+    C<ncplane_abs_y/x($!backing-plane)> to recover a card's content-
+    space position. Its own cells are never written — cards render
+    into their own planes and C<!copy-cells> copies from those planes
+    straight onto C<self.plane>.
+
+    Sizing it to the content was therefore pure cost, and O(content) at
+    that: a long transcript (11,600 rows × 92 columns) allocated a
+    ~17MB nccell framebuffer that nothing painted into, and the
+    per-frame C<ncplane_erase> memset all of it every time layout went
+    dirty — which is every scroll keystroke, every C<add-item>, every
+    C<set-item-height>, every resize. At 1×1 both the allocation and
+    the erase disappear and per-frame cost is O(viewport). )
+method !ensure-backing-plane() {
     if $!backing-plane {
-        ncplane_resize_simple($!backing-plane, $rows, $cols);
+        # Re-home it: the end of every render parks the family
+        # off-screen so notcurses doesn't composite the card planes
+        # itself (self.plane carries the merged result).
         ncplane_move_yx($!backing-plane, 0, 0);
         ncplane_move_family_below($!backing-plane, self.plane);
     } else {
-        my $opts = NcplaneOptions.new(y => 0, x => 0, :$rows, :$cols);
+        my $opts = NcplaneOptions.new(y => 0, x => 0, rows => 1, cols => 1);
         $!backing-plane = ncplane_create(self.plane, $opts);
         die "Failed to create ViewportedCardList backing plane" without $!backing-plane;
         ncplane_move_family_below($!backing-plane, self.plane);
@@ -811,7 +980,6 @@ method !merge-widget-plane($widget) {
     my Int $wx = ncplane_abs_x($widget.plane) - ncplane_abs_x($!backing-plane);
     my UInt $wh = $widget.rows;
     my UInt $ww = $widget.cols;
-    return if $wh == 0 || $ww == 0;
 
     my Int $src-top = ($!scroll-offset.Int - $wy) max 0;
     my Int $src-left = (0 - $wx) max 0;
@@ -819,7 +987,29 @@ method !merge-widget-plane($widget) {
     my Int $dst-x = $wx max 0;
     my Int $len-y = (($wy + $wh.Int) min ($!scroll-offset.Int + self.rows.Int)) - ($wy + $src-top);
     my Int $len-x = (($wx + $ww.Int) min self!content-width.Int) - ($wx + $src-left);
-    return if $len-y <= 0 || $len-x <= 0;
+
+    # A crop-owned sprixel is bound directly to this list's plane, not
+    # to the card's backing-plane family. If the Image child reaches
+    # zero overlap while its outer card still has a visible border/body
+    # row, merely returning here leaves the previous positive crop live
+    # at the viewport edge until the whole card is parked. Deliver an
+    # explicit empty slice so the crop owner can tear that state down.
+    # Clamp before UInt coercion: a child beyond the viewport can have a
+    # negative intersection length.
+    if $len-y <= 0 || $len-x <= 0 {
+        if $widget.can('render-viewport-crop') {
+            $widget.render-viewport-crop(
+                parent-plane => self.plane,
+                dest-y       => $dst-y,
+                dest-x       => $dst-x,
+                source-row   => $src-top,
+                source-col   => $src-left,
+                rows         => ($len-y max 0).UInt,
+                cols         => ($len-x max 0).UInt,
+            );
+        }
+        return;
+    }
 
     my Bool $handled-image = False;
     if $widget.can('render-viewport-crop') {
@@ -862,16 +1052,14 @@ method !merge-widget-plane($widget) {
     Build.rakumod). Functionally identical, just slower; the latch
     flips once per process so we don't retry on every render.
 
-    Other primitives considered and rejected:
-
-    =item C<ncplane_mergedown> — composites at absolute pile
-       coordinates (validates the slice args but doesn't actually
-       use them; see C<src/lib/render.c> in notcurses), not at the
-       scroll-translated dst we need. Cards' planes live at
-       backing-plane positions, so mergedown paints them there.
-       Wrong for our usage.
-    =item C<ncplane_contents> — bulk-reads cell glyphs but discards
-       styles/colors. Lossy. )
+    Other primitives considered and rejected. C<ncplane_mergedown>
+    composites at absolute pile coordinates (it validates the slice
+    args but doesn't actually use them; see C<src/lib/render.c> in
+    notcurses), not at the scroll-translated dst we need — cards'
+    planes live at content-space positions under the backing plane, so
+    mergedown paints them there. Wrong for our usage.
+    C<ncplane_contents> bulk-reads cell glyphs but discards
+    styles/colors. Lossy. )
 method !copy-cells(
     NcplaneHandle $src,
     Int :$src-y!,

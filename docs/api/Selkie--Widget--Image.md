@@ -265,7 +265,7 @@ method render-viewport-crop(
 ) returns Bool
 ```
 
-Internal hook for row-viewport containers that render children into an offscreen logical plane and then composite only a visible cell slice. Normal Image.render intentionally hides partially clipped sprixels to prevent bleed; this hook performs an explicit source crop and blits the visible rectangle directly into the caller's viewport plane.
+Internal hook for row-viewport containers that render children into an offscreen logical plane and then composite only a visible cell slice. Normal Image.render intentionally hides partially clipped sprixels to prevent bleed; this hook performs an explicit source crop and blits the visible rectangle directly into the caller's viewport plane. A zero `rows` or `cols` is an explicit empty-slice notification: the Image itself no longer overlaps the viewport even though an ancestor card may still be visible. It immediately destroys any crop-owned blit and returns handled, before loading the source or probing pixel/blitter geometry. Repeated empty notifications are therefore cheap, idempotent no-ops after the first teardown.
 
 ### method emit-blit
 

@@ -830,7 +830,14 @@ method render() {
     offscreen logical plane and then composite only a visible cell slice.
     Normal Image.render intentionally hides partially clipped sprixels to
     prevent bleed; this hook performs an explicit source crop and blits
-    the visible rectangle directly into the caller's viewport plane. )
+    the visible rectangle directly into the caller's viewport plane.
+
+    A zero C<rows> or C<cols> is an explicit empty-slice notification:
+    the Image itself no longer overlaps the viewport even though an
+    ancestor card may still be visible. It immediately destroys any
+    crop-owned blit and returns handled, before loading the source or
+    probing pixel/blitter geometry. Repeated empty notifications are
+    therefore cheap, idempotent no-ops after the first teardown. )
 method render-viewport-crop(
     NcplaneHandle :$parent-plane!,
     Int :$dest-y!,
@@ -841,6 +848,16 @@ method render-viewport-crop(
     UInt :$cols!,
     --> Bool
 ) {
+    # Empty is a lifecycle edge, not a geometry problem. Keep it before
+    # the trace span and even the own-plane guard: the crop plane is
+    # parented to the caller's viewport plane and can remain live after
+    # this widget's cell plane stopped participating in the merge.
+    if $rows == 0 || $cols == 0 {
+        self.destroy-blit-plane;
+        self.clear-dirty;
+        return True;
+    }
+
     my $span = Selkie::Trace.enabled
         ?? Selkie::Trace.start('image.render-viewport-crop', cat => 'render',
             args => %(source_id => ($!source-id // ''),
@@ -1245,6 +1262,7 @@ sub effective-screen-rect-for(Selkie::Widget $w --> Selkie::EffectiveBounds) is 
     my UInt $cur-w = $w0.UInt;
 
     my $ancestor = $w.parent;
+    my int $hops = 0;
     while $ancestor.defined && $ancestor.plane && !($cur-h == 0 || $cur-w == 0) {
         my Int $py = ncplane_abs_y($ancestor.plane);
         my Int $px = ncplane_abs_x($ancestor.plane);
@@ -1259,7 +1277,8 @@ sub effective-screen-rect-for(Selkie::Widget $w --> Selkie::EffectiveBounds) is 
         $cur-x = $left;
         $cur-h = (($bottom - $top) max 0).UInt;
         $cur-w = (($right  - $left) max 0).UInt;
-        $ancestor = $ancestor.parent;
+        $ancestor = next-ancestor($ancestor, $hops);
+        $hops = $hops + 1;
     }
 
     my ($vp-rows, $vp-cols) = terminal-viewport();

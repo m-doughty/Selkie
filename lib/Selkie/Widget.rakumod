@@ -200,6 +200,12 @@ for its lifetime; C<disabled> is transient state layered on top. Flipping
 C<focusable> to disable something would lose the original value, and the
 widget could come back wrong.
 
+Disabling is inherited by the whole subtree, on the focus paths as much
+as visually: a widget is focusable only while B<it and every one of its
+ancestors> is enabled, and disabling a container evicts focus from
+inside it on the next frame. See "Focus eligibility" in
+L<Selkie::App> for the exact contract.
+
 Greying happens as a post-pass: the framework's render entry points
 (container children, C<Border> / C<Modal> content, the render loop's
 root and top-most modal, and C<Selkie::Test::Snapshot>) call
@@ -405,6 +411,12 @@ drop it, or you are a container-like widget with your own destroy
 route — call C<unsubscribe-subtree> on its root before destroying, and
 subscriptions cannot outlive the planes they would render into.
 
+The same chokepoint sets the C<is-destroyed> latch and announces the
+teardown to L<Selkie::Tree>'s widget-destroyed observer, which is how
+C<Selkie::App> drops any mouse capture held by a widget that has just
+gone away. If you cache widget references across frames in your own
+code, C<is-destroyed> is the test to make before using one.
+
 =head1 SEE ALSO
 
 =item L<Selkie::Container> — for widgets that hold children
@@ -433,6 +445,7 @@ use Selkie::Theme;
 use Selkie::Event;
 use Selkie::Sizing;
 use Selkie::EffectiveBounds;
+use Selkie::Tree;
 
 my atomicint $next-widget-id = 0;
 
@@ -475,6 +488,14 @@ has UInt $!viewport-cols = 0;
     rect walk that trusts them alone dirties widgets that own no cells.
     See C<is-parked>. )
 has Bool $!parked = False;
+
+#|( Teardown latch, set the moment this widget's plane is destroyed and
+    cleared again if it is ever re-planted (C<init-plane> /
+    C<adopt-plane>). See C<is-destroyed>: it is what lets app-level
+    bookkeeping that holds widget references — mouse capture, most
+    obviously — tell "torn down" apart from "not mounted yet", which a
+    plane test alone cannot do. )
+has Bool $!destroyed = False;
 
 #| How this widget wants to be sized by its parent layout. See
 #| L<Selkie::Sizing>: C<Sizing.fixed($n)>, C<Sizing.percent($n)>, or
@@ -620,6 +641,24 @@ method viewport-cols(--> UInt) { $!viewport-cols }
     see L<Selkie::Widget::Image>). )
 method is-parked(--> Bool) { $!parked }
 
+#|( True once this widget has been destroyed — its plane torn down by
+    C<destroy> (directly, via C<Selkie::Container.remove> / C<.clear>,
+    or through a parent's destroy cascade) — and not re-planted since.
+
+    A destroyed widget is a dead reference: its plane is gone, its
+    store subscriptions are cancelled, and rendering into it or routing
+    events at it is a bug. Anything that caches widget references
+    across frames (the framework's own mouse-capture table does) should
+    check this before using one.
+
+    Deliberately not the same test as "has no plane". A widget that has
+    never been mounted also has no plane, and it is perfectly usable —
+    a layout will plant one on the next pass. This latch says the
+    widget B<had> a life and it is over. C<init-plane> / C<adopt-plane>
+    clear it, so a widget deliberately re-planted after teardown is
+    live again. )
+method is-destroyed(--> Bool) { $!destroyed }
+
 #|( Compute this widget's L<Selkie::EffectiveBounds> — the rectangular
     intersection of its plane with every ancestor's plane and the
     terminal viewport. This is the on-screen rectangle into which the
@@ -644,6 +683,7 @@ method effective-bounds(--> Selkie::EffectiveBounds) {
 
     if $!clip-to-ancestors {
         my $ancestor = self.parent;
+        my int $hops = 0;
         while $ancestor.defined && !($cur-h == 0 || $cur-w == 0) {
             my $eb = intersect-rect(
                 ay => $cur-y, ax => $cur-x, ah => $cur-h, aw => $cur-w,
@@ -657,7 +697,8 @@ method effective-bounds(--> Selkie::EffectiveBounds) {
             $cur-w     = $eb.cols;
             $clip-top  = $eb.clip-top;
             $clip-left = $eb.clip-left;
-            $ancestor  = $ancestor.parent;
+            $ancestor  = next-ancestor($ancestor, $hops);
+            $hops      = $hops + 1;
         }
     }
 
@@ -1147,6 +1188,15 @@ method !destroy-plane() {
     # Idempotent: store.unsubscribe-widget is a no-op on widgets with
     # no subs (e.g. when called twice during a remove → destroy path).
     .unsubscribe-widget(self) with self.store;
+    # Same chokepoint reasoning as the unsubscribe above: app-level
+    # bookkeeping that holds widget references (mouse capture) has to
+    # learn about the teardown wherever it happens, including from a
+    # subclass destroy that never calls the role's. The observer is a
+    # no-op until Selkie::App installs one, and it may run on the GC
+    # finalizer thread — see Selkie::Tree's teardown-notification
+    # contract for what an observer is allowed to do.
+    $!destroyed = True;
+    notify-widget-destroyed(self);
     if $!plane && $!owns-plane {
         ncplane_destroy($!plane);
     }
@@ -1332,6 +1382,7 @@ method init-plane(NcplaneHandle $parent-plane, UInt :$y = 0, UInt :$x = 0,
     my $opts = NcplaneOptions.new(:$y, :$x, :$rows, :$cols);
     $!plane = ncplane_create($parent-plane, $opts);
     die "Failed to create plane" without $!plane;
+    $!destroyed = False;
     $!rows = $rows;
     $!cols = $cols;
     $!y = $y;
@@ -1357,6 +1408,7 @@ method init-plane(NcplaneHandle $parent-plane, UInt :$y = 0, UInt :$x = 0,
 method adopt-plane(NcplaneHandle $plane, UInt :$rows, UInt :$cols) {
     $!plane = $plane;
     $!owns-plane = False;
+    $!destroyed = False;
     $!rows = $rows;
     $!cols = $cols;
     $!y = 0;
@@ -1418,8 +1470,10 @@ method mark-dirty-tree() {
     needs redrawing. )
 method mark-screen-dirty() {
     my $root = self;
+    my int $hops = 0;
     while $root.parent.defined {
-        $root = $root.parent;
+        $root = next-ancestor($root, $hops);
+        $hops = $hops + 1;
     }
     $root.mark-dirty-tree;
 }

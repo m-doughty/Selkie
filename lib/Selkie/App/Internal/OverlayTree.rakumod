@@ -29,6 +29,10 @@ method !install-tree-providers(--> Nil) {
     set-terminal-viewport-provider(-> { $self-ref!terminal-size });
     set-tree-roots-provider(-> { $self-ref!collect-tree-roots });
     set-modal-provider(-> { $self-ref!active-modal-or-nil });
+    # Widget teardown can happen on any thread (Widget.DESTROY runs from
+    # the GC finalizer), so the observer only raises a flag; the render
+    # thread does the pruning. See Dispatch's mouse-capture notes.
+    set-widget-destroyed-observer(-> $w { $self-ref!note-widget-destroyed($w) });
 }
 
 method !collect-tree-roots(--> List) {

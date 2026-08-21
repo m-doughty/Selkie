@@ -7,7 +7,7 @@ my %meta = Rakudo::Internals::JSON.from-json(
 	$root.add("META6.json").slurp,
 );
 
-is %meta<version>, "0.15.1",
+is %meta<version>, "0.16.0",
 	"distribution version is the pending Selkie release";
 
 # 0.6.5 is a hard floor, not a courtesy bump. Everything the earlier

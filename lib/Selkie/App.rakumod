@@ -306,6 +306,70 @@ $app.on-key('ctrl+q', -> $ { $app.quit });   # unscoped = every screen
 
 =end code
 
+=head2 Focus eligibility
+
+Every focus path in Selkie — C<focus>, Tab / Shift-Tab cycling,
+click-to-focus, the per-frame focus invariant, and the focus restored
+when a modal closes or a screen comes back — asks the same question
+first, through C<focus-eligible>:
+
+=for item
+A widget is eligible only if it is defined and not destroyed, B<and>
+neither it nor any of its ancestors is C<disabled>.
+
+The ancestor half of that rule is what keeps input reachable. Disabling
+a container is how apps switch a whole region off — a collapsed side
+pane, a form section that doesn't apply to the current mode, a panel
+behind a busy indicator — and only the container is usually flagged;
+its children keep their own C<disabled> at False. A rule that looked at
+the focused widget alone would happily leave focus parked on a control
+inside such a region, where arrow keys and Enter reach a widget the
+user can't see or act on while global chords still work. That is an
+input wedge, and it is indistinguishable from a hung app.
+
+So disabling a container evicts focus from it:
+
+=begin code :lang<raku>
+
+$app.focus($field-inside-pane);
+$pane.set-disabled(True);       # collapse the pane
+
+# Next frame: the focus invariant sees an ineligible focus and
+# re-homes to the first eligible focusable on the surface.
+$app.check-focus-invariant;
+$app.focused;                   # something outside $pane
+
+$app.focus($field-inside-pane); # refused while $pane is disabled
+$pane.set-disabled(False);
+$app.focus($field-inside-pane); # accepted again
+
+=end code
+
+The rule also covers teardown: focus never stays on a widget that has
+been destroyed. C<Selkie::Container.remove> destroys a child without
+clearing its C<parent>, so a removed widget still walks up to the live
+root — the attachment test the invariant has always run cannot see
+that on its own, and C<is-destroyed> is what closes it.
+
+C<focus-eligible> is a class method — C<Selkie::App.focus-eligible($w)>
+works without an App instance, so app code and tests can ask the same
+question the framework does.
+
+B<Behaviour note.> Before this rule was ancestor-aware, a widget inside
+a disabled subtree could be focused directly and could keep focus
+indefinitely. Apps that relied on focusing a control inside a disabled
+container must enable the container first.
+
+What the rule deliberately does B<not> consult:
+
+=item B<C<focusable>.> C<focus> has always accepted a non-focusable widget when an app asks for it by hand — C<focusable> gates the Tab cycle, not direct focus.
+=item B<The park latch (C<is-parked>).> Parking is layout state, refreshed by the layout pass, and it is legitimately stale outside one: parking a screen recurses into its children, but reactivating it repositions only the root, so every child still reads as parked until the next render lays them out. A focus rule keyed on it would blank focus on every screen switch.
+=item B<Zero viewport extents.> C<viewport-rows> / C<viewport-cols> are propagated by layout containers as a courtesy; a custom container is free never to call C<set-viewport> (the example in L<Selkie::Container> doesn't). Zero there means "nobody said", not "hidden".
+
+If your app hides a region by some route other than C<set-disabled>,
+disable the region as well — that is the signal the focus machinery
+reads.
+
 =head2 Reacting to terminal resizes
 
 C<on-resize> fires whenever Selkie's polling detects a change in the
@@ -369,6 +433,7 @@ use Notcurses::Native::Context;
 use Selkie::Widget;
 use Selkie::Container;
 use Selkie::Theme;
+use Selkie::Tree;
 use Selkie::Sizing;
 use Selkie::Layout::VBox;
 use Selkie::ScreenManager;
@@ -1094,11 +1159,13 @@ method set-animate-toast(Bool:D $on --> Nil) {
     The only legitimate "focus: nothing" state is a surface with zero
     focusables, in which case C<$!focused> stays undefined.
 
-    A C<disabled> widget is refused outright: the call is a no-op and
+    A widget in a C<disabled> subtree — disabled itself, or with a
+    disabled ancestor — is refused outright: the call is a no-op and
     focus stays where it was. That mirrors the Tab cycle and
     click-to-focus, both of which skip disabled subtrees, and it means
     code that focuses a field after a store update doesn't have to
-    re-check whether the field happens to be disabled right now. )
+    re-check whether the field happens to be disabled right now. See
+    "Focus eligibility" above. )
 method focus(Selkie::Widget $w) {
     # An undefined $w is the documented "focus the first focusable"
     # request rather than a target, so it bypasses the gate and falls
@@ -1108,19 +1175,45 @@ method focus(Selkie::Widget $w) {
 }
 
 #|( True iff C<$w> is a widget C<focus> will actually move focus to:
-    defined, and not C<disabled>.
+    defined, not destroyed, and with no C<disabled> widget anywhere
+    between it and the root of its tree — itself included.
 
-    Deliberately does B<not> consult C<focusable>. C<focus> has always
-    accepted a non-focusable widget when an app asks for it explicitly
-    — C<focusable> gates the Tab cycle, not direct focus — and narrowing
-    that here would break apps that focus a custom surface by hand.
+    The ancestor walk is the whole point. C<disabled> is inherited by a
+    subtree visually and on every focus path, but only the widget the
+    app disabled carries the flag; asking the focused widget alone
+    would leave focus stranded inside a switched-off region, where
+    arrows and Enter reach a control nobody can see. See "Focus
+    eligibility" in this module's documentation for the full contract,
+    including what the rule deliberately ignores (C<focusable>, the
+    park latch, viewport extents).
+
+    A destroyed widget (C<is-destroyed>) is refused for the same
+    reason it is never rendered: its plane is gone. That matters on
+    the removal path in particular, because
+    C<Selkie::Container.remove> destroys a child without clearing its
+    C<parent> — a removed widget still walks up to the live root, so
+    the attachment test alone would keep calling it focusable.
+
+    Cost is one attribute read per ancestor, no allocation — parent
+    chains are a handful of widgets deep and this runs on the frame
+    path. The walk takes its hops through C<Selkie::Tree>'s
+    C<next-ancestor>, so a cyclic tree dies loudly instead of spinning
+    the render thread.
 
     Public (rather than private with a leading bang) for the same reason
     C<widget-attached> is: C<Selkie::App.focus-eligible(...)> works
     against the type object, so the rule is testable without
     constructing an App (which would require C<notcurses_init>). )
 method focus-eligible(Selkie::Widget $w --> Bool) {
-    $w.defined && !$w.disabled;
+    return False unless $w.defined;
+    my $node = $w;
+    my int $hops = 0;
+    while $node.defined {
+        return False if $node.disabled || $node.is-destroyed;
+        $node = next-ancestor($node, $hops);
+        $hops = $hops + 1;
+    }
+    True;
 }
 
 #|( True iff walking up C<$w>'s parent chain reaches C<$root>. Used

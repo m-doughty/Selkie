@@ -24,7 +24,8 @@ in the rendered cells exactly as computed.
 Notcurses 3.0.17 silently dropped C<begy / begx> for any blit path that
 resized the source (sprixel blitters consume from data[0]; cell
 blitters mixed input-space offsets with output-space buffers). The
-patched build in this monorepo pre-crops the source ncvisual once at
+patched build Notcurses::Native ships against pre-crops the source
+ncvisual once at
 the entry to C<ncvisual_blit_internal>, so every downstream blitter
 sees a region-exact buffer. The Notcurses-Native xt/17 visual suite
 proves the C-side fix; this file proves that Selkie's expected client

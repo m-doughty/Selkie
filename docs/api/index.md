@@ -119,4 +119,5 @@ Auto-generated from Pod6 declarator comments and pod blocks in each module. See 
 - [Selkie::Tween](Selkie--Tween.md)
 - [Selkie::Widget::GradientFill](Selkie--Widget--GradientFill.md)
 - [Selkie::Widget::TextInput::HighlightSpan](Selkie--Widget--TextInput--HighlightSpan.md)
+- [X::Selkie::WidgetCycle](X--Selkie--WidgetCycle.md)
 

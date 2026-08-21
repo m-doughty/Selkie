@@ -73,6 +73,42 @@ method strip-terminal-reports(
 
 Drop every complete terminal report from the front of an Escape-led burst, returning the events that survive. Reports are only ever stripped from the head: once a character that cannot be part of one is reached the rest of the burst is returned untouched, so a reply immediately followed by real typing (which is exactly what the login-screen incident looked like — `\e[?64;1;2;6;9;15;18;21;22c` arriving between two of the user's keystrokes) loses the reply and keeps the typing. Events with no character — synthesized keys, mouse, resize — end the scan: they cannot be part of a control sequence, and a report cannot span one.
 
+### method note-widget-destroyed
+
+```raku
+method note-widget-destroyed(
+    Mu $
+) returns Nil
+```
+
+Called (indirectly, through `Selkie::Tree`'s widget-destroyed observer) whenever any widget in the process is destroyed. Runs on the destroying thread — possibly the GC finalizer thread — so it does nothing but raise a flag; `!prune-mouse-capture` does the work on the render thread.
+
+### method capture-routable
+
+```raku
+method capture-routable(
+    Mu $w
+) returns Bool
+```
+
+True when a captured widget can still be delivered to: it exists, it has not been torn down, and it is still attached to the surface that owns input. The attachment test is what catches a widget whose screen was swapped out from under a held button; `is-destroyed` catches the case attachment cannot, since `Selkie::Container.remove` destroys a child without clearing its `parent`, leaving a dead widget that still walks up to the root.
+
+### method drop-unroutable-captures
+
+```raku
+method drop-unroutable-captures() returns Nil
+```
+
+Drop every capture entry that is no longer routable. Cheap and bounded — the table holds at most one entry per mouse button. The key list is materialised into an Array first: deleting from a Hash while iterating its live `.keys` Seq is undefined behaviour.
+
+### method prune-mouse-capture
+
+```raku
+method prune-mouse-capture() returns Nil
+```
+
+Prune the capture table if — and only if — a widget has been destroyed since the last check, so the common case costs one atomic read.
+
 ### method suppress-duplicate-press
 
 ```raku
